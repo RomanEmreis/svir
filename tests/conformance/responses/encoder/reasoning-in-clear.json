@@ -1,0 +1,84 @@
+{
+  "description": "Reasoning without encrypted content goes back as reasoning_text content, with an empty summary (D59).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "Think hard.",
+              "id": "rs_9"
+            }
+          },
+          {
+            "text": "Ok."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "And?"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "reasoning",
+          "id": "rs_9",
+          "summary": [],
+          "content": [
+            {
+              "type": "reasoning_text",
+              "text": "Think hard."
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "Ok."
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "And?"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

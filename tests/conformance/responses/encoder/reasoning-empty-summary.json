@@ -1,0 +1,80 @@
+{
+  "description": "Reasoning with no summary goes back with an empty one.",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "",
+              "signature": "enc-2",
+              "id": "rs_2"
+            }
+          },
+          {
+            "text": "Hi."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "And?"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "reasoning",
+          "id": "rs_2",
+          "summary": [],
+          "encrypted_content": "enc-2"
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "Hi."
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "And?"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

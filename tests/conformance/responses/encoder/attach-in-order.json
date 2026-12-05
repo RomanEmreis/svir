@@ -1,0 +1,72 @@
+{
+  "description": "Text, an image, and a text file go as content parts in the order given; the image as a data URL, the file wrapped as in P12.",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Compare:"
+          },
+          {
+            "image": "pixel"
+          },
+          {
+            "file": "notes"
+          },
+          {
+            "text": "Thanks."
+          }
+        ]
+      }
+    ]
+  },
+  "attachments": {
+    "pixel": {
+      "media_type": "image/png",
+      "hex": "89504e470d0a1a0a"
+    },
+    "notes": {
+      "name": "notes.txt",
+      "text": "hello"
+    }
+  },
+  "options": {
+    "block_bytes": [
+      3,
+      6
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Compare:"
+            },
+            {
+              "type": "input_image",
+              "image_url": "data:image/png;base64,iVBORw0KGgo="
+            },
+            {
+              "type": "input_text",
+              "text": "<file name=\"notes.txt\">\nhello\n</file>"
+            },
+            {
+              "type": "input_text",
+              "text": "Thanks."
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "description": "A JSON format is text.format json_object.",
+  "request": {
+    "model": "m",
+    "response_format": "json",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "text": {
+        "format": {
+          "type": "json_object"
+        }
+      },
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

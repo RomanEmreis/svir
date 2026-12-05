@@ -1,6 +1,7 @@
 //! Runs the transport cases of the conformance suite: `tests/conformance/transport/*.json` for
-//! Chat Completions and `tests/conformance/anthropic/transport/*.json` for Messages, in the format
-//! described in `tests/conformance/README.md`, against a scripted server on loopback.
+//! Chat Completions, `tests/conformance/responses/transport/*.json` for Responses, and
+//! `tests/conformance/anthropic/transport/*.json` for Messages, in the format described in
+//! `tests/conformance/README.md`, against a scripted server on loopback.
 
 #![cfg(feature = "client")]
 #![allow(clippy::unwrap_used)]
@@ -18,6 +19,7 @@ use svir::{Client, Error, Event, Request};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Api {
     Chat,
+    Responses,
     Messages,
 }
 
@@ -26,6 +28,7 @@ enum Api {
 fn client(api: Api, config: &Value, base_url: &str) -> Result<Client, Error> {
     let builder = match api {
         Api::Chat => Client::openai(base_url),
+        Api::Responses => Client::openai_responses(base_url),
         Api::Messages => Client::anthropic().base_url(base_url),
     };
     let mut builder = builder.include_usage(false);
@@ -145,7 +148,7 @@ async fn call(api: Api, client: &Client, call: &Value, errors: &mut Vec<String>)
 /// The request a call makes when it gives none: the Messages API needs `max_tokens`.
 fn default_request(api: Api) -> Request {
     match api {
-        Api::Chat => common::default_request(),
+        Api::Chat | Api::Responses => common::default_request(),
         Api::Messages => common::default_request().max_tokens(16),
     }
 }
@@ -291,6 +294,11 @@ async fn run(api: Api, dir: &Path, case: &Value) -> Vec<String> {
 #[tokio::test]
 async fn transport_conformance() {
     conformance(Api::Chat, "transport", 40).await;
+}
+
+#[tokio::test]
+async fn responses_transport_conformance() {
+    conformance(Api::Responses, "responses/transport", 6).await;
 }
 
 #[tokio::test]

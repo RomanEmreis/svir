@@ -12,13 +12,16 @@ on an open decision lists it in `open`.
 | `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 87 cases, run by `tests/conformance_decoder.rs` |
 | `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 45 cases, run by `tests/conformance_encoder.rs` |
 | `transport/` | Authentication, extra headers, status mapping, timeouts, cancellation, base URLs, model listing, compatibility learning | 59 cases, run by `tests/conformance_transport.rs` |
+| `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
+| `responses/encoder/` | Responses request bodies: items in order, reasoning items sent back, tool results, effort, tool choice and response format, admission | 29 cases, run by `tests/conformance_encoder.rs` |
+| `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the model listing | 7 cases, run by `tests/conformance_transport.rs` |
 | `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
 | `anthropic/encoder/` | Messages request bodies: blocks in order, thinking sent back, tool results, effort, tool choice and response format, admission | 30 cases, run by `tests/conformance_encoder.rs` |
 | `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping, errors inside the stream, the paged model listing | 10 cases, run by `tests/conformance_transport.rs` |
 
-The directories without a prefix are OpenAI-compatible Chat Completions; `anthropic/` holds the
-same three kinds of case for the Anthropic Messages API, in the same format, with the differences
-noted below.
+The directories without a prefix are OpenAI-compatible Chat Completions; `responses/` holds the
+same three kinds of case for the OpenAI Responses API, and `anthropic/` for the Anthropic Messages
+API, in the same format, with the differences noted below.
 
 ## Decoder cases
 
@@ -71,7 +74,7 @@ A completion:
 | --- | --- |
 | `finish` | `stop`, `tool_calls`, `length`, `content_filter`, or `refusal`. Required. |
 | `text` | The answer. Default `""`. |
-| `reasoning` | `[{"source": ..., "text": ..., "signature": ...}]`. For Chat Completions, one entry per carrier in order of first appearance, text concatenated; `source` is `reasoning_content`, `reasoning`, or `think`. For Messages, one entry per thinking block, `source` `thinking` or `redacted_thinking`, with the block's `signature` (a redacted block's data, and no text), and one entry for `think` text joined. `signature` is present only when one arrived. Default `[]`. |
+| `reasoning` | `[{"source": ..., "text": ..., "signature": ..., "id": ...}]`. For Chat Completions, one entry per carrier in order of first appearance, text concatenated; `source` is `reasoning_content`, `reasoning`, or `think`. For Messages, one entry per thinking block, `source` `thinking` or `redacted_thinking`, with the block's `signature` (a redacted block's data, and no text), and one entry for `think` text joined. For Responses, one entry per reasoning item, `source` `encrypted`, its summary parts or text parts joined by a blank line, its encrypted content as `signature`, and its `id`, and one entry for `think` text joined. `signature` and `id` are present only when one arrived. Default `[]`. |
 | `calls` | `[{"id": ..., "name": ..., "arguments": ...}]` in index order; `arguments` is the raw string. Default `[]`. |
 | `cut_calls` | Calls a `length` finish cut off, which `calls` never holds (D47): `[{"index": n, "id": ..., "name": ..., "arguments": ...}]` in index order, `id` and `name` present only when they arrived, `arguments` only when not empty. Default `[]`. |
 | `parts` | The answer in wire order (D51): `{"text": ...}`, `{"reasoning": {...}}`, and `{"tool_call": {...}}`, as in the request notation, each text block its own part. Chat Completions leaves it empty. Default `[]`. |
@@ -126,6 +129,17 @@ recordings:
 | `lmstudio.sse` | Recorded from LM Studio serving a model whose format it does not parse: the reasoning and the model's markers as one text block, `end_turn`, the input count repeated in `message_delta`. |
 | `lmstudio-tools.sse` | Recorded from LM Studio serving Qwen3.8: a thinking block with no signature, a text block, a call whose input arrives in pieces, `tool_use`. |
 
+Fixtures of `responses/decoder/`, written from the API's documented event shapes, but for two
+recordings:
+
+| File | Content |
+| --- | --- |
+| `text.sse` | One message with one content part in two deltas, `response.completed`, usage with cached tokens. |
+| `reasoning.sse` | A reasoning item with two summary parts and its encrypted content in the finished item, then a message; reasoning tokens in the usage. |
+| `tools.sse` | A reasoning item with no summary, a call whose arguments arrive in pieces, and a call whose arguments come only in the finished item. |
+| `lmstudio-tools.sse` | Recorded from LM Studio serving Qwen3.8: reasoning as `reasoning_text` with no encrypted content, a message of a blank line, and a call whose arguments come only in `.done` and the finished item. |
+| `lmstudio-limit.sse` | Recorded from LM Studio: reasoning cut off at `max_output_tokens`, ended with `response.completed` and no `incomplete_details`. |
+
 ## Requests
 
 Encoder and transport cases describe a request in a neutral form. It is the suite's notation, not
@@ -159,7 +173,7 @@ Parts:
 | `{"text": ...}` | any | Text |
 | `{"image": key}` | user | An image from `attachments` |
 | `{"file": key}` | user | A text file from `attachments` |
-| `{"reasoning": {"source": ..., "text": ..., "signature": ...}}` | assistant | Reasoning received with this answer; `signature` only when it came with one |
+| `{"reasoning": {"source": ..., "text": ..., "signature": ..., "id": ...}}` | assistant | Reasoning received with this answer; `signature` and `id` only when it came with them |
 | `{"tool_call": {"id": ..., "name": ..., "arguments": ...}}` | assistant | A call the model made; `arguments` is the raw string |
 | `{"tool_result": {"call_id": ..., "content": ..., "is_error": true}}` | tool | The caller's result for a call, as a string; `is_error` marks a failed call and is present only when true |
 

@@ -1,0 +1,77 @@
+{
+  "description": "Each text part of a model message is a message item of its own, in order; empty text is left out.",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "text": "One."
+          },
+          {
+            "text": ""
+          },
+          {
+            "text": "Two."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "And?"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "One."
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "Two."
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "And?"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

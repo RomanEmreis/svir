@@ -1,0 +1,35 @@
+{
+  "description": "Recorded from LM Studio: an answer cut off at max_output_tokens arrives as response.completed with no incomplete_details, and svir reports what the server said (wire-protocol-responses 5).",
+  "file": "lmstudio-limit.sse",
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "",
+        "reasoning": [
+          {
+            "source": "encrypted",
+            "text": "The user wants me to count from one",
+            "id": "rs_zxrddt2u8piyq8wb765j"
+          }
+        ],
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "The user wants me to count from one",
+              "id": "rs_zxrddt2u8piyq8wb765j"
+            }
+          }
+        ],
+        "usage": {
+          "input": 48,
+          "output": 8,
+          "total": 56,
+          "reasoning": 8
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

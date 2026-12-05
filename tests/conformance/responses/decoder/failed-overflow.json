@@ -1,0 +1,12 @@
+{
+  "description": "A failure that says the input exceeds the context window is a context overflow (D30).",
+  "chunks": [
+    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"in_progress\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"failed\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null,\"error\":{\"code\":\"invalid_prompt\",\"message\":\"Your input exceeds the context window of this model.\"}}}\n\n"
+  ],
+  "expect": {
+    "strict": {
+      "error": "context_overflow"
+    },
+    "lenient": "same"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "description": "A call the output limit cut off is kept apart and never run (D47).",
+  "chunks": [
+    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"in_progress\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"in_progress\",\"arguments\":\"\",\"call_id\":\"call_1\",\"name\":\"lookup\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":2,\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"ci\"}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"sequence_number\":3,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"incomplete\",\"model\":\"gpt-6\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"status\":\"incomplete\",\"arguments\":\"{\\\"ci\",\"call_id\":\"call_1\",\"name\":\"lookup\"}],\"store\":false,\"usage\":{\"input_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":16,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":36},\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+  ],
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "length",
+        "text": "",
+        "cut_calls": [
+          {
+            "index": 0,
+            "id": "call_1",
+            "name": "lookup",
+            "arguments": "{\"ci"
+          }
+        ],
+        "usage": {
+          "input": 20,
+          "output": 16,
+          "total": 36,
+          "reasoning": 0
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

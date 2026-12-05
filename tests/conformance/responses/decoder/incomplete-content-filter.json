@@ -1,0 +1,26 @@
+{
+  "description": "response.incomplete for content_filter is content_filter, the text kept (D35).",
+  "chunks": [
+    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"in_progress\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[],\"phase\":\"final_answer\"}}\n\nevent: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"sequence_number\":2,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":3,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Some\",\"logprobs\":[]}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"sequence_number\":4,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"incomplete\",\"model\":\"gpt-6\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"incomplete\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"Some\"}],\"phase\":\"final_answer\"}],\"store\":false,\"usage\":{\"input_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":2,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":22},\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\n"
+  ],
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "content_filter",
+        "text": "Some",
+        "parts": [
+          {
+            "text": "Some"
+          }
+        ],
+        "usage": {
+          "input": 20,
+          "output": 2,
+          "total": 22,
+          "reasoning": 0
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

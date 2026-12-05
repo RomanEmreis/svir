@@ -1,0 +1,88 @@
+{
+  "description": "Responses reasoning goes back whatever send_reasoning says (D59).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "Plan it.",
+              "signature": "enc-1",
+              "id": "rs_1"
+            }
+          },
+          {
+            "text": "Hi."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "And?"
+          }
+        ]
+      }
+    ]
+  },
+  "options": {
+    "send_reasoning": false
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "reasoning",
+          "id": "rs_1",
+          "summary": [
+            {
+              "type": "summary_text",
+              "text": "Plan it."
+            }
+          ],
+          "encrypted_content": "enc-1"
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "Hi."
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "And?"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

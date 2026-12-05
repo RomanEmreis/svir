@@ -1,0 +1,62 @@
+{
+  "description": "A schema is text.format json_schema with its name, and no strict unless set (D41).",
+  "request": {
+    "model": "m",
+    "response_format": {
+      "schema": {
+        "name": "weather",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "t": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    },
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "weather",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "t": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      },
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

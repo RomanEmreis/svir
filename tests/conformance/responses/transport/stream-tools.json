@@ -1,0 +1,81 @@
+{
+  "description": "A tool-call answer read through the transport, reasoning and calls in order.",
+  "config": {
+    "base_url": "{server}"
+  },
+  "server": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body_file": "../decoder/tools.sse"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "completion": {
+          "finish": "tool_calls",
+          "text": "",
+          "reasoning": [
+            {
+              "source": "encrypted",
+              "text": "",
+              "signature": "enc-2",
+              "id": "rs_1"
+            }
+          ],
+          "calls": [
+            {
+              "id": "call_1",
+              "name": "lookup",
+              "arguments": "{\"city\": \"Paris\"}"
+            },
+            {
+              "id": "call_2",
+              "name": "now",
+              "arguments": "{}"
+            }
+          ],
+          "parts": [
+            {
+              "reasoning": {
+                "source": "encrypted",
+                "text": "",
+                "signature": "enc-2",
+                "id": "rs_1"
+              }
+            },
+            {
+              "tool_call": {
+                "id": "call_1",
+                "name": "lookup",
+                "arguments": "{\"city\": \"Paris\"}"
+              }
+            },
+            {
+              "tool_call": {
+                "id": "call_2",
+                "name": "now",
+                "arguments": "{}"
+              }
+            }
+          ],
+          "usage": {
+            "input": 50,
+            "output": 33,
+            "total": 83,
+            "reasoning": 10
+          }
+        }
+      }
+    }
+  ],
+  "expect_requests": [
+    {
+      "method": "POST",
+      "path": "/v1/responses"
+    }
+  ]
+}

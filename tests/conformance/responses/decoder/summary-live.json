@@ -1,0 +1,15 @@
+{
+  "description": "Live reasoning carries the blank line between summary parts, so its pieces add up to the text kept (P21).",
+  "file": "reasoning.sse",
+  "cut_before": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":13",
+  "expect": {
+    "strict": {
+      "error": "truncated_stream",
+      "partial": {
+        "text": "",
+        "reasoning": "First thought.\n\nSecond."
+      }
+    },
+    "lenient": "same"
+  }
+}

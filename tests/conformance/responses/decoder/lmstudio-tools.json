@@ -1,0 +1,52 @@
+{
+  "description": "Recorded from LM Studio serving Qwen3.8: reasoning as reasoning_text with no encrypted content, a message of a blank line, and a call whose arguments come only in the finished item.",
+  "file": "lmstudio-tools.sse",
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "tool_calls",
+        "text": "\n\n",
+        "reasoning": [
+          {
+            "source": "encrypted",
+            "text": "The user wants me to open locker 7.\n",
+            "id": "rs_rusi4b033hj1p0t0jqblsq"
+          }
+        ],
+        "calls": [
+          {
+            "id": "call_2001376684590001",
+            "name": "open_locker",
+            "arguments": "{\"number\":7}"
+          }
+        ],
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "The user wants me to open locker 7.\n",
+              "id": "rs_rusi4b033hj1p0t0jqblsq"
+            }
+          },
+          {
+            "text": "\n\n"
+          },
+          {
+            "tool_call": {
+              "id": "call_2001376684590001",
+              "name": "open_locker",
+              "arguments": "{\"number\":7}"
+            }
+          }
+        ],
+        "usage": {
+          "input": 302,
+          "output": 12,
+          "total": 314,
+          "reasoning": 11
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

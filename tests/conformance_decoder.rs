@@ -1,6 +1,7 @@
 //! Runs the decoder cases of the conformance suite: `tests/conformance/decoder/*.json` for Chat
-//! Completions and `tests/conformance/anthropic/decoder/*.json` for Messages, in the format
-//! described in `tests/conformance/README.md`.
+//! Completions, `tests/conformance/responses/decoder/*.json` for Responses, and
+//! `tests/conformance/anthropic/decoder/*.json` for Messages, in the format described in
+//! `tests/conformance/README.md`.
 
 #![allow(clippy::unwrap_used)]
 
@@ -17,6 +18,24 @@ trait Decode: Sized {
 }
 
 impl Decode for openai::chat::Decoder {
+    fn build(mode: Mode, limits: Limits, think: Option<Think>) -> Self {
+        let decoder = Self::new(mode).limits(limits);
+        match think {
+            Some(think) => decoder.think(think),
+            None => decoder,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> Vec<Result<Event, Error>> {
+        Self::push(self, bytes)
+    }
+
+    fn finish(self) -> Result<(), Error> {
+        Self::finish(self)
+    }
+}
+
+impl Decode for openai::responses::Decoder {
     fn build(mode: Mode, limits: Limits, think: Option<Think>) -> Self {
         let decoder = Self::new(mode).limits(limits);
         match think {
@@ -273,6 +292,11 @@ fn compare(expected: &Value, run: &Run, as_given: bool) -> Vec<String> {
 #[test]
 fn decoder_conformance() {
     conformance::<openai::chat::Decoder>("decoder", 300);
+}
+
+#[test]
+fn responses_decoder_conformance() {
+    conformance::<openai::responses::Decoder>("responses/decoder", 100);
 }
 
 #[test]

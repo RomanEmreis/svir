@@ -1,0 +1,24 @@
+{
+  "description": "Text in two deltas of one content part; usage with its total, the cached tokens counted in the input.",
+  "file": "text.sse",
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "Rivers meander.",
+        "parts": [
+          {
+            "text": "Rivers meander."
+          }
+        ],
+        "usage": {
+          "input": 20,
+          "output": 8,
+          "total": 28,
+          "reasoning": 0
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

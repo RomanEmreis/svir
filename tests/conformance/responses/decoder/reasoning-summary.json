@@ -1,0 +1,40 @@
+{
+  "description": "A reasoning item is one reasoning with its ID, its summary parts joined by a blank line, and its encrypted content from the finished item (D59).",
+  "file": "reasoning.sse",
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "Done.",
+        "reasoning": [
+          {
+            "source": "encrypted",
+            "text": "First thought.\n\nSecond.",
+            "signature": "enc-1",
+            "id": "rs_1"
+          }
+        ],
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "First thought.\n\nSecond.",
+              "signature": "enc-1",
+              "id": "rs_1"
+            }
+          },
+          {
+            "text": "Done."
+          }
+        ],
+        "usage": {
+          "input": 30,
+          "output": 40,
+          "total": 70,
+          "reasoning": 25
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

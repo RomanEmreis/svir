@@ -65,7 +65,8 @@ Dry and to the point:
 - Open questions (`O<n>`) are settled in an issue before the code that depends on them.
 - A change to behavior that `docs/` describes updates `docs/` in the same PR.
 - What a server was observed to do goes into
-  [docs/wire-protocol.md](docs/wire-protocol.md), or for the Messages API
+  [docs/wire-protocol.md](docs/wire-protocol.md), for the Responses API
+  [docs/wire-protocol-responses.md](docs/wire-protocol-responses.md), or for the Messages API
   [docs/wire-protocol-anthropic.md](docs/wire-protocol-anthropic.md), as a fact, with the
   server named.
 

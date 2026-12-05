@@ -5,12 +5,12 @@ use serde_json::Value;
 
 use super::wire::FUNCTION_TYPE;
 use crate::{
-    Effort, Error, Image, Message, Part, ReasoningSource, Request, ResponseFormat, Role, TextFile,
+    Error, Image, Message, Part, ReasoningSource, Request, ResponseFormat, Role, TextFile,
     ToolCall,
     body::Body,
     encode::{
-        self, Choice, Measure, Segments, Settings, in_memory, media_type, not_for_model,
-        not_for_tool, not_for_user,
+        self, Choice, FAILED_RESULT, Measure, Segments, Settings, effort_name, in_memory,
+        media_type, not_for_model, not_for_tool, not_for_user,
     },
 };
 #[cfg(feature = "client")]
@@ -142,7 +142,7 @@ impl Encoder {
             stream: true,
             max_tokens: request.max_tokens,
             temperature: request.temperature,
-            reasoning_effort: request.reasoning.filter(|_| !self.lean).map(effort),
+            reasoning_effort: request.reasoning.filter(|_| !self.lean).map(effort_name),
             stream_options: (!self.lean && request.include_usage.unwrap_or(self.include_usage))
                 .then_some(StreamOptions {
                     include_usage: true,
@@ -199,7 +199,7 @@ impl Encoder {
                         // Chat Completions has no field for a failure; it is told in the text.
                         out.raw(br#","content":""#);
                         if result.is_error {
-                            out.escaped(b"error: ");
+                            out.escaped(FAILED_RESULT);
                         }
                         out.escaped(result.content.as_bytes());
                         out.raw(br#""}"#);
@@ -383,18 +383,6 @@ fn response_format(format: &ResponseFormat) -> Option<WireFormat<'_>> {
     }
 }
 
-fn effort(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Off => "none",
-        Effort::Minimal => "minimal",
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::XHigh => "xhigh",
-        Effort::Max => "max",
-    }
-}
-
 #[derive(Serialize)]
 struct Head<'a> {
     model: &'a str,
@@ -499,7 +487,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{Completion, ErrorKind, FinishReason, Reasoning, Tool};
+    use crate::{Completion, Effort, ErrorKind, FinishReason, Reasoning, Tool};
 
     fn body(encoder: &Encoder, request: &Request) -> Value {
         let body = encoder.encode(request).unwrap();

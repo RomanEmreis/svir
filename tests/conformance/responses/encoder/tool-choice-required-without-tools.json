@@ -1,0 +1,20 @@
+{
+  "description": "A required call with no tools cannot be met (D40).",
+  "request": {
+    "model": "m",
+    "tool_choice": "required",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "error": "unsupported"
+  }
+}

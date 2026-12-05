@@ -31,7 +31,7 @@ use crate::{
     },
     http::{Backend, HttpBody, HttpRequest, HttpResponse, Hyper, Method},
     layer::{Erased, Layer, Next, Wrap},
-    openai::chat,
+    openai::{chat, responses},
     status,
     stream::Decoding,
 };
@@ -68,6 +68,8 @@ const MODEL_PAGE: u32 = 1000;
 enum Wire {
     /// OpenAI-compatible Chat Completions.
     Chat,
+    /// The OpenAI Responses API.
+    Responses,
     /// The Anthropic Messages API.
     Messages,
 }
@@ -140,6 +142,29 @@ impl Client {
     /// `/v1`. Finish with [`build`](ClientBuilder::build).
     pub fn openai(url: impl Into<String>) -> ClientBuilder {
         ClientBuilder::new(Wire::Chat, url.into())
+    }
+
+    /// A client for the OpenAI Responses API at `url`, which may be written with or without
+    /// `/v1`: `https://api.openai.com` for the hosted API, which needs a `tls-ring` or
+    /// `tls-aws-lc` feature, or a local server that serves it (D57). Finish with
+    /// [`build`](ClientBuilder::build).
+    ///
+    /// Nothing is stored on the server: every request carries `store: false`, and the
+    /// conversation goes back whole, the encrypted reasoning of earlier answers included (D58,
+    /// D59).
+    ///
+    /// ```no_run
+    /// # use svir::prelude::*;
+    /// # fn build() -> Result<(), svir::Error> {
+    /// let client = Client::openai_responses("https://api.openai.com")
+    ///     .api_key_env("OPENAI_API_KEY")
+    ///     .build()?;
+    /// let local = Client::openai_responses("http://127.0.0.1:1234").build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn openai_responses(url: impl Into<String>) -> ClientBuilder {
+        ClientBuilder::new(Wire::Responses, url.into())
     }
 
     /// A client for the Anthropic Messages API at `https://api.anthropic.com`, or elsewhere with
@@ -221,6 +246,11 @@ impl<B: Backend> Client<B> {
                     .limits(inner.limits)
                     .think(inner.think),
             ),
+            Wire::Responses => Decoding::Responses(
+                responses::Decoder::new(inner.mode)
+                    .limits(inner.limits)
+                    .think(inner.think),
+            ),
             Wire::Messages => Decoding::Messages(
                 messages::Decoder::new(inner.mode)
                     .limits(inner.limits)
@@ -246,10 +276,10 @@ impl<B: Backend> Client<B> {
     }
 
     /// Lists the models the server reports, unfiltered: every page of them, from the Messages
-    /// API (D50).
+    /// API (D50). The OpenAI APIs list them on one page.
     pub async fn list_models(&self) -> Result<Vec<Model>, Error> {
         let inner = &self.inner;
-        if inner.wire == Wire::Chat {
+        if inner.wire != Wire::Messages {
             let listing = self.get_json(inner.models_url.to_string()).await?;
             return data(&listing)?
                 .iter()
@@ -344,6 +374,16 @@ impl<B: Backend> Client<B> {
                 let mut encoder = chat::Encoder::new()
                     .lean(lean)
                     .include_usage(inner.include_usage);
+                if let Some(context) = inner.context {
+                    encoder = encoder.context_tokens(context);
+                }
+                if let Some(tokens) = inner.image_tokens {
+                    encoder = encoder.image_tokens(tokens);
+                }
+                encoder.encode_files(request).await?
+            }
+            Wire::Responses => {
+                let mut encoder = responses::Encoder::new();
                 if let Some(context) = inner.context {
                     encoder = encoder.context_tokens(context);
                 }
@@ -452,7 +492,8 @@ impl<B> fmt::Debug for Client<B> {
     }
 }
 
-/// Builds a [`Client`]. Created by [`Client::openai`] or [`Client::anthropic`].
+/// Builds a [`Client`]. Created by [`Client::openai`], [`Client::openai_responses`], or
+/// [`Client::anthropic`].
 #[must_use = "a builder does nothing until `build` is called"]
 pub struct ClientBuilder<B = Hyper> {
     wire: Wire,
@@ -682,11 +723,12 @@ impl<B> ClientBuilder<B> {
                 wire: self.wire,
                 generate_url: match self.wire {
                     Wire::Chat => format!("{base}/v1/chat/completions"),
+                    Wire::Responses => format!("{base}/v1/responses"),
                     Wire::Messages => format!("{base}/v1/messages"),
                 }
                 .into_boxed_str(),
                 models_url: match self.wire {
-                    Wire::Chat => format!("{base}/v1/models"),
+                    Wire::Chat | Wire::Responses => format!("{base}/v1/models"),
                     Wire::Messages => format!("{base}/v1/models?limit={MODEL_PAGE}"),
                 }
                 .into_boxed_str(),

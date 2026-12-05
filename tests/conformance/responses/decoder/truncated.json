@@ -1,0 +1,14 @@
+{
+  "description": "The input ends before the response ends.",
+  "file": "text.sse",
+  "cut_before": "event: response.completed",
+  "expect": {
+    "strict": {
+      "error": "truncated_stream",
+      "partial": {
+        "text": "Rivers meander."
+      }
+    },
+    "lenient": "same"
+  }
+}

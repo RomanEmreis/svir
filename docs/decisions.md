@@ -927,6 +927,81 @@ A feature is for an adapter or a part that brings dependencies, such as request 
 cloud provider's sign-in, the way the TLS features choose a crypto provider (D34). It comes with
 the adapter, from its first release.
 
+### D57. The OpenAI Responses API is the third wire API
+
+Resolves O6 for the OpenAI Responses API. Some hosted models and features are offered only
+there: function calling on some models, and reasoning that carries from one turn to the next.
+Local servers serve it too, beside Chat Completions.
+
+- `Client::openai_responses(url)` builds a client for it, the URL written with or without `/v1`
+  (P4), as for `Client::openai` (D13). The hosted API is `https://api.openai.com`; there is no
+  default URL, as there is none for Chat Completions.
+- The codec is `svir::openai::responses::{Encoder, Decoder}`, behind the same `Request`,
+  `Event`, and `Completion`. Its wire types stay private to it.
+- It posts to `/v1/responses` with `stream: true`. The key goes as `Authorization: Bearer`
+  (D17).
+- There is no lean retry (D11): the encoder writes only what the request set, so a 400 is the
+  server's answer to the request itself.
+- Model listing is `GET /v1/models`, as for Chat Completions.
+
+The layout of a request and the reading of the stream are P20 and P21; what the API does on the
+wire is in [wire-protocol-responses.md](wire-protocol-responses.md).
+
+### D58. Responses are not stored, and only function tools are sent
+
+svir keeps no conversation state, on the server or anywhere else (D1, D6): the caller holds the
+history and sends it whole. The Responses API stores every response for 30 days unless told not
+to, which keeps on the server what the caller never asked to keep.
+
+- Every request carries `store: false`, and a caller cannot change it. Reasoning goes back as
+  the encrypted items the API returns for this (D59).
+- What needs server-side state is out of scope: `previous_response_id`, `conversation`,
+  `background`, compaction (`context_management`), and stored prompts.
+- Only function tools are sent, as `Tool`s are. The built-in tools (web search, file search,
+  code interpreter, MCP, shell, and the rest) run on the server and return items of their own,
+  which an application that wants them reads with a client of the API's own.
+
+### D59. Encrypted reasoning
+
+A reasoning item carries an ID, a summary when one was asked for, the reasoning's text on servers
+that return it, and `encrypted_content`: the reasoning itself, which only the API can read.
+Without `store`, it reaches the next turn only if the item goes back, and the API asks for every
+item an answer had to go back with the tool results, a call's reasoning included.
+
+- `ReasoningSource::Encrypted` is a reasoning item of the Responses API. Its `text` is the
+  summary, its parts joined by a blank line, or, when there is no summary, the item's
+  `reasoning_text` content, joined the same way; its `signature` is the encrypted content.
+- `Reasoning::id` is the item's ID, which the API requires on a reasoning item it gets back. It
+  is left out of the serde form when absent, so reasoning stored before reads as it was.
+- Each item is its own `Reasoning`, in `Completion::parts` in the order the items came (D51).
+- Reasoning from the Responses API always goes back to it, whatever `send_reasoning` says, as
+  Messages reasoning does (D54). Reasoning from any other source never goes to the Responses
+  API, and Responses reasoning never goes to Chat Completions or to the Messages API. Reasoning
+  from another model the API drops itself.
+- An item with encrypted content goes back with it and with its summary, as one part. One
+  without, from a server that returns the reasoning in the clear, goes back with its text as
+  `reasoning_text` content and an empty summary. The parts of a summary are not kept apart.
+
+### D60. Reasoning summaries are not asked for, and `phase` is not kept
+
+- A request sets `reasoning.effort` alone. A summary is asked for with `reasoning.summary`,
+  which the latest models refuse to an organization that has not been verified: sending it
+  whenever effort is set would fail requests that are otherwise fine (P11). Without a summary,
+  the hosted API's reasoning shows nothing live, and is kept, encrypted, for the next turn.
+- An assistant message carries `phase`, `commentary` or `final_answer`, which the API asks to be
+  sent back with it and does not require. Keeping it needs a mark on text, a public contract
+  (D22), so it is neither kept nor sent; see O21.
+
+### D61. Unknown Responses events are skipped
+
+The Responses API adds event types often, and most of those it has belong to the built-in tools,
+which svir does not send (D58). Failing on them in strict mode (D3) would break a strict client
+the day one is added, as D55 says of the Messages API.
+
+- An event type svir does not know is skipped in both modes.
+- An output item type or a content part type it does not know may carry the answer:
+  `Unsupported` in strict mode, skipped in lenient mode (P8).
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is
@@ -1089,11 +1164,64 @@ in bytes, which never underestimates text, with each image counted as no more th
 - `message_stop` before a stop reason, and the end of the input before `message_stop`, are
   `TruncatedStream`.
 
+### P20. Responses layout
+
+- `model`, `stream: true`, `store: false` (D58), and the system prompt as `instructions`.
+  `max_tokens` is `max_output_tokens`; `temperature` is sent as set.
+- `input` is a list of items. A user message is a `message` item of role `user` whose content
+  holds every part in the order given: text as `input_text`, a text file as `input_text` wrapped
+  as in P12, an image as `input_image` with a data URL. Empty text is left out, and a message
+  that leaves nothing writes no item.
+- A model message's parts go back in order, each an item of its own: text as a `message` item of
+  role `assistant` with the text as its content, Responses reasoning as a `reasoning` item
+  (D59), a tool call as a `function_call` item with its ID as `call_id` and its arguments as
+  they came.
+- A tool result is a `function_call_output` item with the caller's string as `output`, and
+  `error: ` before it for a failed result (D37), as the API has no field for it.
+- Tools are `{type: "function", name, description, parameters}`, without `strict`, so the API's
+  default applies (P11). A tool choice is `"none"`, `"required"`, or
+  `{type: "function", name}`; `auto` is not sent (D40).
+- Effort is `reasoning.effort`, `Off` as `none` and every other level by its name (D46).
+- A schema response format is `text.format: {type: "json_schema", name, schema}`, with
+  `strict` only when set (D41); a JSON format is `{type: "json_object"}`.
+- Usage is always streamed: `include_usage` writes nothing. Admission is as for Chat (P14, D49).
+
+### P21. Reading a Responses stream
+
+- `response.created` opens the answer. `response.output_item.added` and
+  `response.output_item.done` bracket each output item, one after another;
+  `response.completed`, `response.incomplete`, or `response.failed` ends it. `error` fails the
+  stream as D29 and D30 say, and so does `response.failed`, with its `response.error`.
+- Items: `message` (`response.output_text.delta`, split for `<think>` as Chat content is, D23;
+  `response.refusal.delta`), `reasoning` (`response.reasoning_summary_text.delta` and
+  `response.reasoning_text.delta`, shown live; its ID and encrypted content from the item, read
+  again when it is done, and its summary or text from the finished item when none streamed),
+  and `function_call` (`call_id` and `name` from the item,
+  `response.function_call_arguments.delta`; its arguments are the pieces joined, or the
+  finished item's when none came).
+- Each content part of a message is its own text part. Live reasoning puts the blank line that
+  joins two summary parts before the second, so the pieces add up to the text kept.
+- `response.completed` is `Stop`, an answer of calls `ToolCalls` (D45), and a refusal
+  `Refusal`, with the refusal as the text (D42). `response.incomplete` is `Length` for
+  `max_output_tokens` and `ContentFilter` for `content_filter`; any other reason is
+  `Unsupported`. Text and a refusal in one answer are `Protocol` in both modes, as for Chat.
+- Usage is the terminal event's `response.usage`: `input_tokens`, which counts the cached
+  tokens, `output_tokens`, `total_tokens`, and `output_tokens_details.reasoning_tokens`.
+- A call's index in `ToolCallDelta` is its place among the calls, not among the items.
+- Fields added to the objects of known events are read past in both modes (D61). What makes the
+  answer ambiguous is `Protocol` in both modes (P8): a delta for an item that is not open, a
+  delta of the wrong type for its item, an output index out of order, a summary or text part
+  index other than one begun already or the next, an item added before the one before it is
+  done. A second `response.created`, or items before the first, are
+  `Protocol` in strict mode and read past in lenient mode, as metadata is. An item still open
+  at the end is `Protocol`, unless the answer stopped short (`Length` or `ContentFilter`).
+- The end of the input before the answer ends is `TruncatedStream`.
+
 ## Open
 
-- **O6. Other wire APIs.** The client shape is settled (D13), and the Anthropic Messages API is
-  the second (D50-D55). Open: the OpenAI Responses API and others, and how each maps the neutral
-  types.
+- **O6. Other wire APIs.** The client shape is settled (D13), the Anthropic Messages API is the
+  second (D50-D55), and the OpenAI Responses API the third (D57-D61). Open: others, and how each
+  maps the neutral types.
 - **O7. `Retry-After` as an HTTP date.** Only numeric seconds are handled today.
 - **O9. An optional loop helper.** See D6.
 - **O10. Model listing.** Is the non-chat model filter part of svir or of the application?
@@ -1130,6 +1258,11 @@ in bytes, which never underestimates text, with each image counted as no more th
   whether it learned the server is strict, or a mark on the stream or the completion of the fields
   left out, which is a public contract (D22). Wanted with the first consumer that allows the
   retry.
+- **O21. An assistant message's `phase`.** The Responses API marks each assistant message as
+  `commentary` or `final_answer`, and asks for the mark back when the history is replayed by
+  hand; it does not require it (D60). Keeping it needs a mark on text in `Completion::parts`
+  and in `Part`, a public contract (D22), and a meaning for the other wire APIs, which have no
+  such field. Wanted when a model is seen to answer worse without it.
 
 Resolved: O1 (API names and DX) by D13-D18, O2 (`<think>` splitting) by D23, O4 (server error
 messages) by D19, O3 (compatibility retry versus context overflow) by D26, O8 (tool arguments)
