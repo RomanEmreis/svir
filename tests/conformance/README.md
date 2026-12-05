@@ -12,7 +12,7 @@ on an open decision lists it in `open`.
 | `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 87 cases, run by `tests/conformance_decoder.rs` |
 | `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 45 cases, run by `tests/conformance_encoder.rs` |
 | `transport/` | Authentication, extra headers, status mapping, timeouts, cancellation, base URLs, model listing, compatibility learning | 59 cases, run by `tests/conformance_transport.rs` |
-| `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 35 cases, run by `tests/conformance_decoder.rs` |
+| `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
 | `responses/encoder/` | Responses request bodies: items in order, reasoning items sent back, tool results, effort, tool choice and response format, admission | 29 cases, run by `tests/conformance_encoder.rs` |
 | `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the model listing | 7 cases, run by `tests/conformance_transport.rs` |
 | `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |

@@ -545,8 +545,7 @@ impl Decoder {
         key: &str,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
-        let at = usize::try_from(index(event, key)?)
-            .map_err(|_| protocol("an index past what the answer can hold"))?;
+        let at = index(event, key)?;
         let piece = delta(event)?;
 
         let kept = match self.open_item(event)? {
@@ -555,11 +554,19 @@ impl Decoder {
             Kind::Reasoning { text, .. } => text,
             _ => return Err(wrong_type()),
         };
+
+        // Parts come in order: a piece is for a part begun already, or begins the next one. The
+        // index is the server's, so nothing is kept for it until it is known to be that.
+        let at = match usize::try_from(at) {
+            Ok(at) if at < kept.len() => at,
+            Ok(at) if at == kept.len() => {
+                kept.push(String::new());
+                at
+            }
+            _ => return Err(protocol("a part index out of order")),
+        };
         if piece.is_empty() {
             return Ok(());
-        }
-        if kept.len() <= at {
-            kept.resize_with(at + 1, String::new);
         }
 
         // The blank line that joins two parts comes with the first piece of the second, so the

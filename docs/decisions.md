@@ -1210,8 +1210,9 @@ in bytes, which never underestimates text, with each image counted as no more th
 - A call's index in `ToolCallDelta` is its place among the calls, not among the items.
 - Fields added to the objects of known events are read past in both modes (D61). What makes the
   answer ambiguous is `Protocol` in both modes (P8): a delta for an item that is not open, a
-  delta of the wrong type for its item, an output index out of order, an item added before the
-  one before it is done. A second `response.created`, or items before the first, are
+  delta of the wrong type for its item, an output index out of order, a summary or text part
+  index other than one begun already or the next, an item added before the one before it is
+  done. A second `response.created`, or items before the first, are
   `Protocol` in strict mode and read past in lenient mode, as metadata is. An item still open
   at the end is `Protocol`, unless the answer stopped short (`Length` or `ContentFilter`).
 - The end of the input before the answer ends is `TruncatedStream`.
