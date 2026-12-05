@@ -46,6 +46,16 @@ Order of work for the first release. Each step is reviewable on its own. Decisio
     does not parse that model's format (wire-protocol-anthropic 6.1). Two answers are recorded
     as fixtures. Against the hosted API with Haiku 5.5, all 13 pass (wire-protocol-anthropic
     6.0).
+12. **OpenAI Responses.** Done in code: `Client::openai_responses(url)` and
+    `svir::openai::responses`, stateless with `store: false`, function tools only, encrypted
+    reasoning items sent back with their IDs, and effort alone, with no summary asked for
+    (D57-D61, P20, P21). All 35 decoder, 29 encoder, and 7 transport cases in
+    `tests/conformance/responses/` pass. Run live against LM Studio with Qwen3.8
+    (`SVIR_API=responses` in `tests/live.rs`): 11 of 13 pass, the tool loop with reasoning sent
+    back included; the two that fail ask for an output limit, which LM Studio reports as a
+    completed answer, and a schema, which its Responses endpoint drops
+    (wire-protocol-responses 5.1). Two answers are recorded as fixtures. Not yet run against the
+    hosted API.
 
 ## Conformance suite
 
@@ -60,6 +70,11 @@ written for all three components:
 - `transport/`: 59 cases. Authentication, the caller's headers, status mapping, the stream,
   timeouts, cancellation, base URLs, model listing, and compatibility learning, against a
   scripted loopback server.
+- `responses/`: the same three for the Responses API. 35 decoder cases on output items,
+  encrypted reasoning and its summaries, tool calls, how a response ends, usage, and unknown
+  events and items; 29 encoder cases on the items, reasoning sent back, effort, tool choice,
+  response format, and admission; 7 transport cases on the endpoint, `store: false`, status
+  mapping with no lean retry, and the model listing.
 - `anthropic/`: the same three for the Messages API. 38 decoder cases on blocks, signed and
   redacted thinking, tool calls, stop reasons, usage, and unknown events; 30 encoder cases on the
   layout, thinking sent back, effort, tool choice, response format, and admission; 10 transport

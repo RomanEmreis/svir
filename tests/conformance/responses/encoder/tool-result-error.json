@@ -1,0 +1,70 @@
+{
+  "description": "A failed result has error: before it, as the API has no field for it (D37).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "tool_call": {
+              "id": "call_1",
+              "name": "lookup",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "parts": [
+          {
+            "tool_result": {
+              "call_id": "call_1",
+              "content": "no such city",
+              "is_error": true
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "call_id": "call_1",
+          "name": "lookup",
+          "arguments": "{}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_1",
+          "output": "error: no such city"
+        }
+      ]
+    }
+  }
+}

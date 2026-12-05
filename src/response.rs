@@ -67,9 +67,14 @@ pub struct Reasoning {
     /// text the server did not return.
     pub text: String,
     /// What the server needs back with this reasoning, unchanged: a thinking block's signature,
-    /// or a redacted block's encrypted data. Opaque, and only for sending back.
+    /// a redacted block's encrypted data, or a reasoning item's encrypted content. Opaque, and
+    /// only for sending back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// The ID the server gave the reasoning, which it needs back with it: a reasoning item's ID
+    /// from the Responses API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 impl Reasoning {
@@ -79,12 +84,19 @@ impl Reasoning {
             source,
             text: text.into(),
             signature: None,
+            id: None,
         }
     }
 
     /// Sets what the server needs back with this reasoning.
     pub fn signature(mut self, signature: impl Into<String>) -> Self {
         self.signature = Some(signature.into());
+        self
+    }
+
+    /// Sets the ID the server gave the reasoning.
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
         self
     }
 }
@@ -105,6 +117,9 @@ pub enum ReasoningSource {
     /// A redacted thinking block of the Messages API: no text, and its encrypted data as the
     /// signature.
     RedactedThinking,
+    /// A reasoning item of the Responses API: its summary, or the reasoning's text where the
+    /// server returns it, with the item's encrypted content as the signature and its ID.
+    Encrypted,
 }
 
 /// Why the model stopped.
@@ -195,7 +210,7 @@ pub struct Completion {
     #[serde(default)]
     pub text: String,
     /// Reasoning in order of first appearance: one entry per source from Chat Completions, one
-    /// per thinking block from the Messages API.
+    /// per thinking block from the Messages API, one per reasoning item from the Responses API.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning: Vec<Reasoning>,
     /// Tool calls, complete and in order. Empty when the output limit cut the answer off: its

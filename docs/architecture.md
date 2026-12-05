@@ -1,7 +1,8 @@
 # Architecture
 
 Decisions referenced as `D<n>`, `P<n>`, and `O<n>` are recorded in [decisions.md](decisions.md);
-protocol facts are in [wire-protocol.md](wire-protocol.md) for Chat Completions and in
+protocol facts are in [wire-protocol.md](wire-protocol.md) for Chat Completions, in
+[wire-protocol-responses.md](wire-protocol-responses.md) for the OpenAI Responses API, and in
 [wire-protocol-anthropic.md](wire-protocol-anthropic.md) for the Anthropic Messages API.
 
 ## 1. What svir is
@@ -14,7 +15,8 @@ speak MCP (D7).
 
 The first protocol is OpenAI-compatible Chat Completions streaming (D9), as served by LM Studio,
 mlx-lm, llama.cpp, vLLM, and hosted endpoints. The second is the Anthropic Messages API (D50), the
-hosted one and servers with a Messages endpoint.
+hosted one and servers with a Messages endpoint. The third is the OpenAI Responses API (D57),
+spoken without state on the server (D58).
 
 ## 2. Where the design comes from
 
@@ -97,9 +99,11 @@ builder methods, with public fields for reading.
   `Completion::tokens_per_second` applies the rule of P7.
 - **Finish reason** is `stop`, `tool_calls`, `length`, `content_filter` (D35), or `refusal`,
   when the model refused and the text is its refusal (D42). Any other is an error in both modes.
-- **Reasoning** carries its source (`reasoning_content`, `reasoning`, `think`, `thinking`, or
-  `redacted_thinking`) and, from the Messages API, a `signature`: what the server needs back
-  with it, unchanged (D54). A redacted block has no text, and its data as the signature.
+- **Reasoning** carries its source (`reasoning_content`, `reasoning`, `think`, `thinking`,
+  `redacted_thinking`, or `encrypted`) and, from the Messages and Responses APIs, a `signature`:
+  what the server needs back with it, unchanged (D54, D59). A redacted block has no text, and its
+  data as the signature; a Responses reasoning item has its encrypted content as the signature,
+  and its `id`.
 - A **completion** keeps its text, reasoning, and calls in the order they arrived as `parts`, so
   that a Messages answer goes back as it came; empty `parts` means reasoning, text, calls, the
   order Chat Completions always has (D51).
@@ -108,8 +112,8 @@ builder methods, with public fields for reading.
 
 ### 4.2 Encoder
 
-It is `svir::openai::chat::Encoder`, or `svir::anthropic::messages::Encoder` for the Messages
-API, and each produces a `Body` (P2):
+It is `svir::openai::chat::Encoder`, `svir::openai::responses::Encoder` for the Responses API, or
+`svir::anthropic::messages::Encoder` for the Messages API, and each produces a `Body` (P2):
 
 - `encoder.encode(&request)` does no I/O and takes attachments held in memory;
 - `encoder.encode_files(&request).await` (feature `client`) first measures attachments held as
@@ -168,6 +172,14 @@ effort level is adaptive thinking, shown as a summary, at that `output_config.ef
 turns thinking off, and `Minimal` has no level (D52). A tool choice is `none`, `any`, or one
 tool, and a schema goes in `output_config.format`; a JSON answer without a schema has no layout
 there.
+
+The Responses encoder lays the request out as P20 says: `store: false` always (D58), the system
+prompt as `instructions`, `max_tokens` as `max_output_tokens`, and `input` a list of items. A user
+message is one item whose content holds its parts in order; each part of a model message is an
+item of its own, its reasoning items going back with their ID and encrypted content (D59); a tool
+result is a `function_call_output`, with `error: ` before a failed one. An effort level is
+`reasoning.effort` alone, with no summary asked for (D60); a schema goes in `text.format`, and
+tools are flat function tools without `strict`.
 
 ### 4.3 Decoder
 
@@ -281,6 +293,15 @@ wrong type for it, a block index out of order. Stop reasons map to the same fini
 to `Refusal` with the text before it kept, and the completion holds each thinking block with
 its signature, and every block in `parts` (D51, D54).
 
+The Responses decoder, `svir::openai::responses::Decoder`, reads named events and output items,
+one after another (P21), with the same modes and limits. An event type it does not know is
+skipped in both modes, as most belong to the built-in tools svir does not send; an item type or a
+content part type it does not know is `Unsupported` in strict mode and skipped in lenient mode
+(D61). `response.completed` is `Stop`, or `ToolCalls` for an answer of calls;
+`response.incomplete` is `Length` or `ContentFilter` by its reason; `response.failed` and an
+`error` event fail the stream as D29 and D30 say. Each reasoning item is one `Reasoning`, with its
+ID and encrypted content, and every item is in `parts` (D51, D59).
+
 ### 4.5 Reasoning
 
 From Chat Completions, reasoning arrives in three carriers (see
@@ -298,6 +319,13 @@ hides it; a redacted block shows nothing. Both always go back to the Messages AP
 whatever `send_reasoning` says; neither goes to Chat Completions, and no other carrier goes to
 the Messages API (D54).
 
+From the Responses API, reasoning is reasoning items: the reasoning itself encrypted, a summary
+when one was asked for, which svir does not do (D60), or the reasoning's text on a server that
+returns it in the clear. The summary or the text is a live `Reasoning` event; the hosted API's
+reasoning, with no summary, shows nothing live. Each item always goes back to the Responses API,
+with its ID and its encrypted content, whatever `send_reasoning` says, and goes nowhere else; no
+other carrier goes to the Responses API (D59).
+
 Splitting `<think>` is a streaming problem: a marker can be cut by a chunk boundary, so a
 possible partial marker at the end of a chunk is held back until the next chunk decides it. At the
 end of the stream a held-back tail that never completed a marker is plain text. The held-back
@@ -307,8 +335,9 @@ length is measured in bytes on character boundaries, so multi-byte text is never
 
 Behind the `client` feature, so the codec can be used with any HTTP client (P2, D14). Each wire
 API has an adapter under the one `Client` type (D13): `Client::openai(url)` for Chat
-Completions, and `Client::anthropic()` for the Messages API at `https://api.anthropic.com`, or
-elsewhere with `.base_url(url)` (D50). The adapter posts the encoded body, adds
+Completions, `Client::openai_responses(url)` for the Responses API (D57), and
+`Client::anthropic()` for the Messages API at `https://api.anthropic.com`, or elsewhere with
+`.base_url(url)` (D50). The adapter posts the encoded body, adds
 `Authorization: Bearer` when a key is configured (D17), and `anthropic-version: 2026-10-21` for
 the Messages API, maps HTTP status codes to error kinds, and requires a `text/event-stream`
 response before decoding. Layers wrap the adapter (D15).
@@ -368,8 +397,8 @@ cheap-to-clone handle shared by every request to that server. A 400/422 means no
 generated, so this retry is safe. A 400 or 422 that is a context overflow, or a prompt the
 content filter blocked, is not about those fields and is reported without the retry (D26, D36).
 `ClientBuilder::lean_retry(false)` turns the retry off: the rejection is reported, and nothing
-is learned (D48). The Messages API has no such retry: its encoder writes only what the request
-set (D50).
+is learned (D48). The Messages and Responses APIs have no such retry: their encoders write only
+what the request set (D50, D57).
 
 A tool choice and a response format are not optional in this sense: the answer must meet them.
 The retry keeps them, a server learned to be strict still gets them, and a request that carries
@@ -442,6 +471,16 @@ The same request goes to the Messages API through `Client::anthropic()`, once it
 ```rust
 let claude = Client::anthropic().api_key_env("ANTHROPIC_API_KEY").build()?;
 let answer = claude.complete(request.clone().max_tokens(4096)).await?;
+```
+
+And to the OpenAI Responses API through `Client::openai_responses(url)`, with nothing stored on
+the server (D57, D58):
+
+```rust
+let openai = Client::openai_responses("https://api.openai.com")
+    .api_key_env("OPENAI_API_KEY")
+    .build()?;
+let answer = openai.complete(&request).await?;
 ```
 
 **Attachments, tools, and composition.** The loop that feeds tool results back is caller code

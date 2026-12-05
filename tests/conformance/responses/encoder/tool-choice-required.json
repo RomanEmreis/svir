@@ -1,0 +1,56 @@
+{
+  "description": "Required is \"required\".",
+  "request": {
+    "model": "m",
+    "tools": [
+      {
+        "name": "lookup",
+        "description": "Look a city up.",
+        "input_schema": {
+          "type": "object"
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "tools": [
+        {
+          "type": "function",
+          "name": "lookup",
+          "description": "Look a city up.",
+          "parameters": {
+            "type": "object"
+          }
+        }
+      ],
+      "tool_choice": "required",
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

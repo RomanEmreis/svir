@@ -1,0 +1,30 @@
+{
+  "description": "A 400 with code context_length_exceeded is a context overflow (D30).",
+  "config": {
+    "base_url": "{server}"
+  },
+  "server": [
+    {
+      "status": 400,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\": {\"message\": \"Your input exceeds the context window of this model. Please adjust your input and try again.\", \"type\": \"invalid_request_error\", \"param\": \"input\", \"code\": \"context_length_exceeded\"}}"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "error": "context_overflow",
+        "retryable": false,
+        "status": 400
+      }
+    }
+  ],
+  "expect_requests": [
+    {
+      "method": "POST",
+      "path": "/v1/responses"
+    }
+  ]
+}

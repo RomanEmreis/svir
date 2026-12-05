@@ -28,6 +28,7 @@ type Timer = Pin<Box<Sleep>>;
 #[derive(Debug)]
 pub(crate) enum Decoding {
     Chat(openai::chat::Decoder),
+    Responses(openai::responses::Decoder),
     Messages(anthropic::messages::Decoder),
 }
 
@@ -35,6 +36,7 @@ impl Decoding {
     fn push(&mut self, bytes: &[u8]) -> Vec<Result<Event, Error>> {
         match self {
             Self::Chat(decoder) => decoder.push(bytes),
+            Self::Responses(decoder) => decoder.push(bytes),
             Self::Messages(decoder) => decoder.push(bytes),
         }
     }
@@ -42,6 +44,7 @@ impl Decoding {
     fn finish(self) -> Result<(), Error> {
         match self {
             Self::Chat(decoder) => decoder.finish(),
+            Self::Responses(decoder) => decoder.finish(),
             Self::Messages(decoder) => decoder.finish(),
         }
     }

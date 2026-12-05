@@ -64,14 +64,25 @@ let claude = Client::anthropic().api_key_env("ANTHROPIC_API_KEY").build()?;
 let answer = claude.complete(request.max_tokens(4096)).await?;
 ```
 
+And to the OpenAI Responses API through `Client::openai_responses(url)`, which stores nothing on
+the server and sends the encrypted reasoning of earlier answers back with them:
+
+```rust,ignore
+let openai = Client::openai_responses("https://api.openai.com")
+    .api_key_env("OPENAI_API_KEY")
+    .build()?;
+let answer = openai.complete(&request).await?;
+```
+
 Plain HTTP is all a server on loopback needs. For HTTPS, pick a crypto provider for rustls:
 `features = ["tls-ring"]`, or `["tls-aws-lc"]` for a build that has aws-lc-rs already. Without
 either, an `https` URL is refused when the client is built.
 
 ## What it covers
 
-Two wire APIs, behind the same types: OpenAI-compatible Chat Completions streaming, as served by
-LM Studio, mlx-lm, llama.cpp, vLLM, and hosted endpoints, and the Anthropic Messages API.
+Three wire APIs, behind the same types: OpenAI-compatible Chat Completions streaming, as served by
+LM Studio, mlx-lm, llama.cpp, vLLM, and hosted endpoints, the OpenAI Responses API, and the
+Anthropic Messages API.
 
 - **Types**: messages with text, image, and file parts; tool descriptors, calls, and results; a
   tool call required or forbidden; an answer as JSON, or JSON to a schema; usage; finish reasons;
@@ -80,7 +91,8 @@ LM Studio, mlx-lm, llama.cpp, vLLM, and hosted endpoints, and the Anthropic Mess
   `Content-Length` known before the first byte. That length is also the context estimate, with
   each image capped at what a model may charge for one.
 - **Decoder**: SSE framing, tool calls assembled across deltas, reasoning from
-  `reasoning_content`, `reasoning`, inline `<think>` tags, or signed thinking blocks, usage,
+  `reasoning_content`, `reasoning`, inline `<think>` tags, signed thinking blocks, or encrypted
+  reasoning items, usage,
   errors inside the stream, and hard limits. Strict by default, lenient on request. An answer
   keeps its blocks in order, so it goes back to the server as it came.
 - **Transport**: HTTP, and HTTPS through rustls with ring or aws-lc-rs, with optional Bearer

@@ -1,0 +1,114 @@
+{
+  "description": "Reasoning, text, and a call go back as items in order, the reasoning with its ID, summary, and encrypted content; the result is a function_call_output (P20, D59).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "Plan it.",
+              "signature": "enc-1",
+              "id": "rs_1"
+            }
+          },
+          {
+            "text": "Checking."
+          },
+          {
+            "tool_call": {
+              "id": "call_1",
+              "name": "lookup",
+              "arguments": "{\"city\":\"Paris\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "parts": [
+          {
+            "tool_result": {
+              "call_id": "call_1",
+              "content": "sunny"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Thanks"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "reasoning",
+          "id": "rs_1",
+          "summary": [
+            {
+              "type": "summary_text",
+              "text": "Plan it."
+            }
+          ],
+          "encrypted_content": "enc-1"
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "Checking."
+        },
+        {
+          "type": "function_call",
+          "call_id": "call_1",
+          "name": "lookup",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "call_1",
+          "output": "sunny"
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Thanks"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

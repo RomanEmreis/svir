@@ -1,0 +1,39 @@
+{
+  "description": "Effort minimal is sent by its name, alone (P20, D60).",
+  "request": {
+    "model": "m",
+    "reasoning_effort": "minimal",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "reasoning": {
+        "effort": "minimal"
+      },
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

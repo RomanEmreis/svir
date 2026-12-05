@@ -206,6 +206,15 @@ fn signed_reasoning_and_parts_serialize_as_documented() {
         })
     );
 
+    // A reasoning item of the Responses API keeps its ID beside its encrypted content (D59).
+    let item = Reasoning::new(ReasoningSource::Encrypted, "plan")
+        .signature("enc")
+        .id("rs_1");
+    assert_eq!(
+        serde_json::to_value(&item).unwrap(),
+        json!({"source": "encrypted", "text": "plan", "signature": "enc", "id": "rs_1"})
+    );
+
     // Reasoning and completions stored by 0.1 have neither field, and read as they were.
     let stored: Reasoning =
         serde_json::from_value(json!({"source": "reasoning", "text": "x"})).unwrap();

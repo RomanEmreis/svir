@@ -1,0 +1,55 @@
+{
+  "description": "A tool is flat, without strict, so the API's default applies (P20); auto is not sent.",
+  "request": {
+    "model": "m",
+    "tools": [
+      {
+        "name": "lookup",
+        "description": "Look a city up.",
+        "input_schema": {
+          "type": "object"
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "tools": [
+        {
+          "type": "function",
+          "name": "lookup",
+          "description": "Look a city up.",
+          "parameters": {
+            "type": "object"
+          }
+        }
+      ],
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

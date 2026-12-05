@@ -1,0 +1,36 @@
+{
+  "description": "Usage is always streamed: include_usage writes nothing.",
+  "request": {
+    "model": "m",
+    "include_usage": true,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

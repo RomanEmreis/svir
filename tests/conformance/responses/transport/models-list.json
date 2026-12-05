@@ -1,0 +1,38 @@
+{
+  "description": "The model listing is GET /v1/models, as for Chat Completions (D57).",
+  "config": {
+    "base_url": "{server}",
+    "api_key": "secret-key"
+  },
+  "server": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"object\": \"list\", \"data\": [{\"id\": \"gpt-6\", \"object\": \"model\", \"created\": 1764900000, \"owned_by\": \"openai\"}]}"
+    }
+  ],
+  "calls": [
+    {
+      "list_models": true,
+      "expect": {
+        "models": [
+          {
+            "id": "gpt-6",
+            "name": null
+          }
+        ]
+      }
+    }
+  ],
+  "expect_requests": [
+    {
+      "method": "GET",
+      "path": "/v1/models",
+      "headers": {
+        "authorization": "Bearer secret-key"
+      }
+    }
+  ]
+}

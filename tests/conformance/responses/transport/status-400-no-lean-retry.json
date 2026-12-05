@@ -1,0 +1,50 @@
+{
+  "description": "A 400 to a request with an effort is the server's answer to it: there is no lean retry (D57).",
+  "config": {
+    "base_url": "{server}"
+  },
+  "server": [
+    {
+      "status": 400,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\": {\"message\": \"Unsupported value: 'none' is not supported with this model.\", \"type\": \"invalid_request_error\", \"param\": \"reasoning.effort\", \"code\": \"unsupported_value\"}}"
+    }
+  ],
+  "calls": [
+    {
+      "request": {
+        "model": "m",
+        "reasoning_effort": "none",
+        "messages": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "hi"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "error": "unsupported",
+        "retryable": false,
+        "status": 400,
+        "message": "Unsupported value: 'none' is not supported with this model."
+      }
+    }
+  ],
+  "expect_requests": [
+    {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body_includes": {
+        "reasoning": {
+          "effort": "none"
+        }
+      }
+    }
+  ]
+}

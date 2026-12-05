@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.2.2
+
+### Added
+
+* **The OpenAI Responses API**: `Client::openai_responses(url)`, for
+  `https://api.openai.com` or a local server that serves it, and its codec,
+  `svir::openai::responses::{Encoder, Decoder}`, behind the same `Request`,
+  `Event`, and `Completion` (D57). Every request carries `store: false`, so
+  nothing is kept on the server, and only function tools are sent (D58). An
+  effort level is `reasoning.effort`, `Effort::Off` as `none`; no reasoning
+  summary is asked for (D60). Unknown event types are skipped in both modes
+  (D61).
+* **`ReasoningSource::Encrypted` and `Reasoning::id`**: a reasoning item of
+  the Responses API, with its encrypted content in `signature` and its ID,
+  which go back to the Responses API with the answer, whatever
+  `send_reasoning` says, and never to another API (D59). `id` is absent from
+  the serde form when unset, so stored reasoning reads as before.
+
 ## 0.2.1
 
 ### Fixed

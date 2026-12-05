@@ -1,0 +1,88 @@
+{
+  "description": "Reasoning from other sources never goes to the Responses API (D59).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "reasoning": {
+              "source": "reasoning_content",
+              "text": "chat"
+            }
+          },
+          {
+            "reasoning": {
+              "source": "think",
+              "text": "inline"
+            }
+          },
+          {
+            "reasoning": {
+              "source": "thinking",
+              "text": "signed",
+              "signature": "s1"
+            }
+          },
+          {
+            "text": "Hi."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "And?"
+          }
+        ]
+      }
+    ]
+  },
+  "options": {
+    "send_reasoning": true
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "Hi."
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "And?"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

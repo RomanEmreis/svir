@@ -1,0 +1,26 @@
+{
+  "description": "response.incomplete for max_output_tokens is length, the item still open, its text kept.",
+  "chunks": [
+    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"in_progress\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[],\"phase\":\"final_answer\"}}\n\nevent: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"sequence_number\":2,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":3,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Rivers mean\",\"logprobs\":[]}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"sequence_number\":4,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"incomplete\",\"model\":\"gpt-6\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"incomplete\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"Rivers mean\"}],\"phase\":\"final_answer\"}],\"store\":false,\"usage\":{\"input_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":16,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":36},\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+  ],
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "length",
+        "text": "Rivers mean",
+        "parts": [
+          {
+            "text": "Rivers mean"
+          }
+        ],
+        "usage": {
+          "input": 20,
+          "output": 16,
+          "total": 36,
+          "reasoning": 0
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

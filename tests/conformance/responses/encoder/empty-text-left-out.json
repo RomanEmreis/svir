@@ -1,0 +1,52 @@
+{
+  "description": "Empty text is left out, and a message that leaves nothing writes no item (P20).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": ""
+          },
+          {
+            "image": "pixel"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": ""
+          }
+        ]
+      }
+    ]
+  },
+  "attachments": {
+    "pixel": {
+      "media_type": "image/png",
+      "hex": "89504e470d0a1a0a"
+    }
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_image",
+              "image_url": "data:image/png;base64,iVBORw0KGgo="
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

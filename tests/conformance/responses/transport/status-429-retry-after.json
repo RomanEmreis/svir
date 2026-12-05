@@ -1,0 +1,32 @@
+{
+  "description": "429 is a rate limit, with retry-after in seconds.",
+  "config": {
+    "base_url": "{server}"
+  },
+  "server": [
+    {
+      "status": 429,
+      "headers": {
+        "content-type": "application/json",
+        "retry-after": "2"
+      },
+      "body": "{\"error\": {\"message\": \"Rate limit reached for requests\", \"type\": \"requests\", \"param\": null, \"code\": \"rate_limit_exceeded\"}}"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "error": "rate_limited",
+        "retryable": true,
+        "retry_after_ms": 2000,
+        "status": 429
+      }
+    }
+  ],
+  "expect_requests": [
+    {
+      "method": "POST",
+      "path": "/v1/responses"
+    }
+  ]
+}

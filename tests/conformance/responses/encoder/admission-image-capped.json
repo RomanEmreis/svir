@@ -1,0 +1,58 @@
+{
+  "description": "Each image counts no more than image_tokens on the Responses layout too (D49).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "image": "a"
+          },
+          {
+            "image": "b"
+          }
+        ]
+      }
+    ]
+  },
+  "attachments": {
+    "a": {
+      "media_type": "image/png",
+      "hex": "89504e470d0a1a0a0000000d494844520000000100000001"
+    },
+    "b": {
+      "media_type": "image/png",
+      "hex": "89504e470d0a1a0a0000000d494844520000000200000002"
+    }
+  },
+  "options": {
+    "context_tokens": 263,
+    "image_tokens": 4
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "max_output_tokens": 16,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_image",
+              "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+            },
+            {
+              "type": "input_image",
+              "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAAC"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

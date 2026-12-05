@@ -5,10 +5,10 @@
 //! sit on top, opt-in. There is no agent loop: feeding tool results back is a few lines of the
 //! caller's code.
 //!
-//! With the `client` feature, `Client` sends a [`Request`] to an OpenAI-compatible server, or to
-//! the Anthropic Messages API, and returns the answer whole or as an `EventStream`. The codecs
-//! under it, [`openai::chat`] and [`anthropic::messages`], each an encoder and a decoder, work on
-//! their own with any transport.
+//! With the `client` feature, `Client` sends a [`Request`] to an OpenAI-compatible server, to the
+//! OpenAI Responses API, or to the Anthropic Messages API, and returns the answer whole or as an
+//! `EventStream`. The codecs under it, [`openai::chat`], [`openai::responses`], and
+//! [`anthropic::messages`], each an encoder and a decoder, work on their own with any transport.
 //! Layers (`svir::layer`) wrap every call; [`Toolbox`] and [`Tools`] describe tools to a model
 //! and answer its calls.
 //!

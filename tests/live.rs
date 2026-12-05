@@ -5,7 +5,8 @@
 //! ```
 //!
 //! `SVIR_URL` is the server, `http://127.0.0.1:1234` unless set. `SVIR_API=anthropic` speaks the
-//! Messages API to it instead of Chat Completions, and `SVIR_API_KEY`, when set, is the API key.
+//! Messages API to it instead of Chat Completions, `SVIR_API=responses` the OpenAI Responses API,
+//! and `SVIR_API_KEY`, when set, is the API key.
 //! The model has to call tools and see images. One test at a time: a local server answers one
 //! request at a time anyway.
 //!
@@ -24,15 +25,22 @@ use svir::prelude::*;
 
 const IMAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/data/red-circle.png");
 
+/// Whether the run speaks the wire API `name` names in `SVIR_API`.
+fn speaks(name: &str) -> bool {
+    std::env::var("SVIR_API").is_ok_and(|api| api == name)
+}
+
 /// Whether the run speaks the Messages API.
 fn messages() -> bool {
-    std::env::var("SVIR_API").is_ok_and(|api| api == "anthropic")
+    speaks("anthropic")
 }
 
 fn builder() -> svir::ClientBuilder {
     let url = std::env::var("SVIR_URL").unwrap_or_else(|_| "http://127.0.0.1:1234".to_owned());
     let builder = if messages() {
         Client::anthropic().base_url(url)
+    } else if speaks("responses") {
+        Client::openai_responses(url)
     } else {
         Client::openai(url)
     };

@@ -1,0 +1,63 @@
+{
+  "description": "Calls take call_id and name from the item and their arguments from the joined pieces, or the finished item's when none came; reasoning with no summary keeps its encrypted content.",
+  "file": "tools.sse",
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "tool_calls",
+        "text": "",
+        "reasoning": [
+          {
+            "source": "encrypted",
+            "text": "",
+            "signature": "enc-2",
+            "id": "rs_1"
+          }
+        ],
+        "calls": [
+          {
+            "id": "call_1",
+            "name": "lookup",
+            "arguments": "{\"city\": \"Paris\"}"
+          },
+          {
+            "id": "call_2",
+            "name": "now",
+            "arguments": "{}"
+          }
+        ],
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "",
+              "signature": "enc-2",
+              "id": "rs_1"
+            }
+          },
+          {
+            "tool_call": {
+              "id": "call_1",
+              "name": "lookup",
+              "arguments": "{\"city\": \"Paris\"}"
+            }
+          },
+          {
+            "tool_call": {
+              "id": "call_2",
+              "name": "now",
+              "arguments": "{}"
+            }
+          }
+        ],
+        "usage": {
+          "input": 50,
+          "output": 33,
+          "total": 83,
+          "reasoning": 10
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

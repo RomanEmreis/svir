@@ -5,7 +5,7 @@ use bytes::Bytes;
 use serde::Serialize;
 
 use crate::{
-    Error, ErrorKind, Image, Request, Source, TextFile, ToolChoice,
+    Effort, Error, ErrorKind, Image, Request, Source, TextFile, ToolChoice,
     body::{
         Body, Encoding, Segment, attachment,
         escape::{escape_into, escaped_len},
@@ -183,6 +183,23 @@ pub(crate) fn media_type(image: &Image) -> Result<&str, Error> {
         .media_type
         .as_deref()
         .ok_or_else(|| attachment("an image has no media type"))
+}
+
+/// What goes before a failed tool result's content where the API has no field for a failure
+/// (D37).
+pub(crate) const FAILED_RESULT: &[u8] = b"error: ";
+
+/// An effort level by the name OpenAI's APIs give it (D46).
+pub(crate) fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Off => "none",
+        Effort::Minimal => "minimal",
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::XHigh => "xhigh",
+        Effort::Max => "max",
+    }
 }
 
 pub(crate) fn unsupported(detail: &'static str) -> Error {

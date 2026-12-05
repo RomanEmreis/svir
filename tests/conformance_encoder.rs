@@ -1,6 +1,7 @@
 //! Runs the encoder cases of the conformance suite: `tests/conformance/encoder/*.json` for Chat
-//! Completions and `tests/conformance/anthropic/encoder/*.json` for Messages, in the format
-//! described in `tests/conformance/README.md`.
+//! Completions, `tests/conformance/responses/encoder/*.json` for Responses, and
+//! `tests/conformance/anthropic/encoder/*.json` for Messages, in the format described in
+//! `tests/conformance/README.md`.
 
 #![cfg(feature = "client")]
 #![allow(clippy::unwrap_used)]
@@ -26,6 +27,31 @@ trait Encode: Sized {
 impl Encode for openai::chat::Encoder {
     fn build(options: &Value) -> Self {
         let mut encoder = Self::new().lean(options["lean"].as_bool().unwrap_or(false));
+        if let Some(tokens) = options["context_tokens"].as_u64() {
+            encoder = encoder.context_tokens(tokens);
+        }
+        if let Some(tokens) = options["image_tokens"].as_u64() {
+            encoder = encoder.image_tokens(tokens);
+        }
+        encoder
+    }
+
+    fn block_bytes(self, bytes: usize) -> Self {
+        Self::block_bytes(self, bytes)
+    }
+
+    fn encode(&self, request: &Request) -> Result<Body, Error> {
+        Self::encode(self, request)
+    }
+
+    async fn encode_files(&self, request: &Request) -> Result<Body, Error> {
+        Self::encode_files(self, request).await
+    }
+}
+
+impl Encode for openai::responses::Encoder {
+    fn build(options: &Value) -> Self {
+        let mut encoder = Self::new();
         if let Some(tokens) = options["context_tokens"].as_u64() {
             encoder = encoder.context_tokens(tokens);
         }
@@ -142,6 +168,11 @@ fn compare(expect: &Value, got: &Result<(u64, Vec<u8>), ErrorKind>) -> Vec<Strin
 #[tokio::test]
 async fn encoder_conformance() {
     conformance::<openai::chat::Encoder>("encoder", 40).await;
+}
+
+#[tokio::test]
+async fn responses_encoder_conformance() {
+    conformance::<openai::responses::Encoder>("responses/encoder", 25).await;
 }
 
 #[tokio::test]
