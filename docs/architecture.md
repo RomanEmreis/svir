@@ -628,8 +628,8 @@ wire API among them; a wire API becomes a feature only when it brings dependenci
 `client` (default): `Client`, `EventStream`, the HTTP seam, and the hyper and tokio transport.
 `tls-ring` and `tls-aws-lc`: HTTPS through rustls with ring or with aws-lc-rs, neither on by
 default (D34). `schemars` (`Tools::add`), `tracing` (the `Trace` layer),
-and `testing` (a `MockServer` and scripted event streams for the caller's own tests, not yet
-written) are opt-in.
+and `testing` (`MockServer` and `Scripted`, a scripted model server for the caller's own tests,
+P22) are opt-in.
 
 ## 6. Security
 
@@ -649,8 +649,9 @@ written) are opt-in.
 The default test run needs no model, network, or credentials: recorded SSE fixtures, and a local
 loopback HTTP server for transport behavior. Tests against a live model are opt-in:
 `tests/live.rs` is ignored unless asked for, and takes the server and the model from `SVIR_URL`
-and `SVIR_MODEL`. The same scripted server is published as `svir::testing::MockServer` for
-callers' own tests (D14).
+and `SVIR_MODEL`. The scripted server is the published one, `svir::testing::MockServer`, so
+the suite runs on what callers' own tests use; the layer and tool-loop tests run on its
+socketless twin, `Scripted` (D14, P22). Both need the `testing` feature.
 
 The conformance suite comes before the code. It is data, independent of the API: see
 [tests/conformance](../tests/conformance/README.md). What is still to be written is listed in

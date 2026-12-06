@@ -44,6 +44,8 @@ jobs:
         run: cargo clippy --locked --features tls-ring --all-targets -- -D warnings
       - name: Run Clippy with TLS through aws-lc-rs
         run: cargo clippy --locked --features tls-aws-lc --all-targets -- -D warnings
+      - name: Run Clippy with the scripted server for tests
+        run: cargo clippy --locked --features testing --all-targets -- -D warnings
       - name: Run Clippy with all features
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
 
@@ -106,12 +108,15 @@ jobs:
     runs-on: ubuntu-latest
     needs: [clippy_check, doc_check]
 
-    # No model server here, and none needed: the suite runs on recorded fixtures and a
-    # scripted loopback server. `tests/live.rs` is ignored unless asked for.
+    # No model server here, and none needed: the suite runs on recorded fixtures and
+    # `svir::testing`'s scripted server. `tests/live.rs` is ignored unless asked for.
     steps:
       - uses: actions/checkout@v4
       - name: Run tests with the default features, the client without TLS
         run: cargo test --locked
+      # The transport cases, the layers, and the tool loop run on `svir::testing`
+      - name: Run tests with the scripted server for tests
+        run: cargo test --locked --features testing
       - name: Run tests with all features
         run: cargo test --locked --all-features
       - name: Run tests of the codec alone

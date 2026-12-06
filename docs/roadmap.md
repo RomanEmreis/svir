@@ -35,7 +35,10 @@ Order of work for the first release. Each step is reviewable on its own. Decisio
    hand against public endpoints.
 9. **First consumer.** A chat backend moves over; its existing tests must pass unchanged. An agent
    engine follows when convenient.
-10. **`testing`.** The scripted server and scripted event streams, published for callers' tests.
+10. **`testing`.** Done: `svir::testing`, a scripted model server for callers' tests (P22):
+    `MockServer` on loopback and `Scripted` as a backend, playing the same `Reply` script, and
+    `Answer`, written for each wire API and tested against its decoder. The transport cases run
+    on `MockServer`, and `tests/layers.rs` and `tests/tool_loop.rs` on `Scripted`.
 11. **Anthropic Messages.** Done in code: `Client::anthropic()` and `svir::anthropic::messages`,
     with signed and redacted thinking, a completion that keeps its blocks in order, effort as
     adaptive thinking, and the paged model listing (D50-D55, P18, P19). All 38 decoder, 30

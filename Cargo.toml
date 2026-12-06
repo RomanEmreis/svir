@@ -25,6 +25,8 @@ client = ["dep:futures-core", "dep:hyper", "dep:hyper-util", "dep:tokio"]
 schemars = ["dep:schemars"]
 # The `Trace` layer.
 tracing = ["client", "dep:tracing"]
+# `svir::testing`: a scripted model server, on loopback or as a backend, for callers' tests.
+testing = ["client", "tokio/net"]
 # HTTPS, through rustls with the ring provider and the webpki roots. Off by default: a build
 # takes this or `tls-aws-lc`, so only the provider it chose is compiled in.
 tls-ring = ["client", "dep:hyper-rustls", "dep:rustls", "hyper-rustls/ring", "rustls/ring", "hyper/http2", "hyper-util/http2"]
@@ -49,6 +51,23 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"], op
 [dev-dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 tokio = { version = "1.53.3", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "time"] }
+
+# Tests of `svir::testing`, and those that run on it, need the feature.
+[[test]]
+name = "testing"
+required-features = ["testing"]
+
+[[test]]
+name = "conformance_transport"
+required-features = ["testing"]
+
+[[test]]
+name = "layers"
+required-features = ["testing"]
+
+[[test]]
+name = "tool_loop"
+required-features = ["testing"]
 
 # Examples that talk to a server need the client; `codec` needs nothing.
 [[example]]

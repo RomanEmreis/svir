@@ -1,142 +1,57 @@
 //! Layers around a call, against a scripted backend.
 
-#![cfg(feature = "client")]
 #![allow(clippy::unwrap_used)]
 
-use std::collections::VecDeque;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bytes::Bytes;
-use futures_util::stream;
-use svir::http::{Backend, BoxBody, HttpRequest, HttpResponse};
 use svir::layer::{Retry, Timeout};
 use svir::prelude::*;
-use svir::{Error, ErrorKind};
+use svir::testing::{Answer, Reply, Scripted};
 
 const MS: Duration = Duration::from_millis(1);
 
-fn text(content: &str) -> String {
-    format!(
-        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{content}\"}},\"finish_reason\":null}}]}}\n\n"
-    )
-}
-
-const STOP: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-
-/// What the backend does with one request.
-enum Reply {
-    /// The connection is refused: the request never reaches the server.
-    Refused,
-    /// A response with this status and these headers, and no body.
-    Status(u16, &'static [(&'static str, &'static str)]),
-    /// An event stream: each piece after a wait.
-    Answer(Vec<(Duration, String)>),
-    /// No response, ever.
-    Hang,
-}
-
-fn answer(pieces: &[(u64, &str)]) -> Reply {
-    Reply::Answer(
-        pieces
-            .iter()
-            .map(|(wait, piece)| (Duration::from_millis(*wait), (*piece).to_owned()))
-            .collect(),
-    )
+fn ms(millis: u64) -> Duration {
+    Duration::from_millis(millis)
 }
 
 fn pong() -> Reply {
-    Reply::Answer(vec![
-        (Duration::ZERO, text("pong")),
-        (Duration::ZERO, STOP.to_owned()),
-    ])
-}
-
-/// A backend that plays a script and remembers the bodies it was sent.
-#[derive(Clone, Default)]
-struct Script {
-    replies: Arc<Mutex<VecDeque<Reply>>>,
-    calls: Arc<AtomicUsize>,
-    bodies: Arc<Mutex<Vec<serde_json::Value>>>,
-}
-
-impl Script {
-    fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
-        Self {
-            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
-            ..Self::default()
-        }
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-
-    fn client(&self) -> svir::ClientBuilder<Script> {
-        Client::openai("http://127.0.0.1:1")
-            .include_usage(false)
-            .http(self.clone())
-    }
-}
-
-impl Backend for Script {
-    type Body = BoxBody;
-
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse<BoxBody>, Error> {
-        use futures_util::StreamExt;
-
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let mut sent = Vec::new();
-        if let Some(mut body) = request.body {
-            while let Some(block) = body.stream.next().await {
-                sent.extend_from_slice(&block?);
-            }
-        }
-        self.bodies
-            .lock()
-            .unwrap()
-            .push(serde_json::from_slice(&sent).unwrap());
-
-        let reply = self.replies.lock().unwrap().pop_front().expect("a reply");
-        let sse = vec![("content-type".to_owned(), "text/event-stream".to_owned())];
-        match reply {
-            Reply::Refused => Err(Error::new(ErrorKind::Transport)
-                .with_detail("refused")
-                .with_unsent()),
-            Reply::Status(status, headers) => {
-                let headers = headers
-                    .iter()
-                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                    .collect();
-                Ok(HttpResponse::new(
-                    status,
-                    headers,
-                    Box::pin(stream::empty()),
-                ))
-            }
-            Reply::Hang => std::future::pending().await,
-            Reply::Answer(pieces) => {
-                let body = stream::unfold(pieces.into_iter(), |mut pieces| async move {
-                    let (wait, piece) = pieces.next()?;
-                    tokio::time::sleep(wait).await;
-                    Some((Ok(Bytes::from(piece)), pieces))
-                });
-                Ok(HttpResponse::new(200, sse, Box::pin(body)))
-            }
-        }
-    }
+    Reply::openai(&Answer::new().text("pong"))
 }
 
 fn request() -> Request {
     Request::new("m").user("ping")
 }
 
+/// A script, and how many of its replies were played.
+struct Script {
+    backend: Scripted,
+    length: usize,
+}
+
+impl Script {
+    fn new<const N: usize>(replies: [Reply; N]) -> Self {
+        Self {
+            backend: Scripted::new(replies),
+            length: N,
+        }
+    }
+
+    /// How many times the client sent, refused requests included.
+    fn calls(&self) -> usize {
+        self.length - self.backend.remaining()
+    }
+
+    fn client(&self) -> svir::ClientBuilder<Scripted> {
+        Client::openai("http://127.0.0.1:1")
+            .include_usage(false)
+            .http(self.backend.clone())
+    }
+}
+
 #[tokio::test]
 async fn retry_connect_retries_what_never_reached_the_server() {
-    let script = Script::new([Reply::Refused, Reply::Refused, pong()]);
+    let script = Script::new([Reply::refuse(), Reply::refuse(), pong()]);
     let client = script
         .client()
         .layer(Retry::connect(3).backoff(MS))
@@ -149,7 +64,7 @@ async fn retry_connect_retries_what_never_reached_the_server() {
 
 #[tokio::test]
 async fn retry_connect_leaves_a_server_error_alone() {
-    let script = Script::new([Reply::Status(503, &[]), pong()]);
+    let script = Script::new([Reply::status(503), pong()]);
     let client = script
         .client()
         .layer(Retry::connect(3).backoff(MS))
@@ -164,9 +79,9 @@ async fn retry_connect_leaves_a_server_error_alone() {
 #[tokio::test]
 async fn retry_transient_retries_what_may_pass_and_nothing_else() {
     let script = Script::new([
-        Reply::Status(503, &[]),
-        Reply::Status(429, &[("retry-after", "0")]),
-        Reply::Refused,
+        Reply::status(503),
+        Reply::status(429).header("retry-after", "0"),
+        Reply::refuse(),
         pong(),
     ]);
     let client = script
@@ -177,7 +92,7 @@ async fn retry_transient_retries_what_may_pass_and_nothing_else() {
     assert_eq!(client.complete(request()).await.unwrap().text, "pong");
     assert_eq!(script.calls(), 4);
 
-    let script = Script::new([Reply::Status(401, &[]), pong()]);
+    let script = Script::new([Reply::status(401), pong()]);
     let client = script
         .client()
         .layer(Retry::transient(5).backoff(MS))
@@ -190,7 +105,7 @@ async fn retry_transient_retries_what_may_pass_and_nothing_else() {
 
 #[tokio::test]
 async fn retry_gives_up_after_its_retries() {
-    let script = Script::new([Reply::Refused, Reply::Refused, Reply::Refused, pong()]);
+    let script = Script::new([Reply::refuse(), Reply::refuse(), Reply::refuse(), pong()]);
     let client = script
         .client()
         .layer(Retry::connect(2).backoff(MS))
@@ -205,7 +120,10 @@ async fn retry_gives_up_after_its_retries() {
 #[tokio::test]
 async fn nothing_is_retried_once_the_answer_has_started() {
     // The stream ends after some text, with no [DONE]: a retryable error, but too late to retry.
-    let script = Script::new([answer(&[(0, &text("par"))]), pong()]);
+    let script = Script::new([
+        Reply::openai(&Answer::new().text("par").truncated()),
+        pong(),
+    ]);
     let client = script
         .client()
         .layer(Retry::transient(3).backoff(MS))
@@ -224,7 +142,7 @@ async fn the_first_layer_added_is_the_outermost() {
     let order = Arc::new(Mutex::new(Vec::new()));
     let note = |label: &'static str| {
         let order = order.clone();
-        move |request: Request, next: svir::layer::Next<Script>| {
+        move |request: Request, next: svir::layer::Next<Scripted>| {
             let order = order.clone();
             async move {
                 order.lock().unwrap().push(format!("{label} in"));
@@ -278,9 +196,9 @@ async fn a_layer_can_change_the_request_and_watch_the_answer() {
 
     assert_eq!(client.complete(request()).await.unwrap().text, "pong");
     assert_eq!(*seen.lock().unwrap(), ["text pong", "completed pong"]);
-    let bodies = script.bodies.lock().unwrap();
-    assert_eq!(bodies[0]["messages"][0]["role"], "system");
-    assert_eq!(bodies[0]["messages"][0]["content"], "Be brief.");
+    let body = script.backend.requests()[0].json().unwrap();
+    assert_eq!(body["messages"][0]["role"], "system");
+    assert_eq!(body["messages"][0]["content"], "Be brief.");
 }
 
 #[tokio::test]
@@ -288,18 +206,20 @@ async fn first_token_timeout_covers_the_wait_for_the_first_of_the_answer() {
     let limit = Timeout::first_token(Duration::from_millis(60));
 
     // The first token is late.
-    let script = Script::new([answer(&[(300, &text("late")), (0, STOP)])]);
+    let script = Script::new([Reply::openai(&Answer::new().wait(ms(300)).text("late"))]);
     let client = script.client().layer(limit).build().unwrap();
     let error = client.complete(request()).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Timeout);
 
     // The first token is in time; what follows may take longer than the limit.
-    let script = Script::new([answer(&[(0, &text("a")), (150, &text("b")), (0, STOP)])]);
+    let script = Script::new([Reply::openai(
+        &Answer::new().text("a").wait(ms(150)).text("b"),
+    )]);
     let client = script.client().layer(limit).build().unwrap();
     assert_eq!(client.complete(request()).await.unwrap().text, "ab");
 
     // No response at all.
-    let script = Script::new([Reply::Hang]);
+    let script = Script::new([Reply::hang()]);
     let client = script.client().layer(limit).build().unwrap();
     let error = client.stream(request()).await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Timeout);
@@ -307,12 +227,14 @@ async fn first_token_timeout_covers_the_wait_for_the_first_of_the_answer() {
 
 #[tokio::test]
 async fn total_timeout_covers_the_whole_answer() {
-    let script = Script::new([answer(&[
-        (0, &text("a")),
-        (40, &text("b")),
-        (300, &text("c")),
-        (0, STOP),
-    ])]);
+    let script = Script::new([Reply::openai(
+        &Answer::new()
+            .text("a")
+            .wait(ms(40))
+            .text("b")
+            .wait(ms(300))
+            .text("c"),
+    )]);
     let client = script
         .client()
         .layer(Timeout::total(Duration::from_millis(120)))
@@ -335,7 +257,9 @@ async fn total_timeout_covers_the_whole_answer() {
 
 #[tokio::test]
 async fn idle_timeout_covers_silence_in_the_middle() {
-    let script = Script::new([answer(&[(0, &text("a")), (300, &text("b")), (0, STOP)])]);
+    let script = Script::new([Reply::openai(
+        &Answer::new().text("a").wait(ms(300)).text("b"),
+    )]);
     let client = script
         .client()
         .layer(Timeout::idle(Duration::from_millis(60)))
@@ -351,7 +275,7 @@ async fn the_backend_is_chosen_before_the_layers() {
     let script = Script::new([]);
     let error = Client::openai("http://127.0.0.1:1")
         .layer(Retry::connect(1))
-        .http(script)
+        .http(script.backend)
         .build()
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Config);
@@ -360,7 +284,7 @@ async fn the_backend_is_chosen_before_the_layers() {
 #[cfg(feature = "tracing")]
 #[tokio::test]
 async fn trace_passes_the_answer_through() {
-    let script = Script::new([pong(), Reply::Status(503, &[])]);
+    let script = Script::new([pong(), Reply::status(503)]);
     let client = script.client().layer(svir::layer::Trace).build().unwrap();
 
     assert_eq!(client.complete(request()).await.unwrap().text, "pong");
