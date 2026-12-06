@@ -264,6 +264,21 @@ async fn both_players_see_a_stalled_answer_let_go() {
 }
 
 #[tokio::test]
+async fn the_server_sees_an_answer_let_go_while_it_waits() {
+    let answer = Answer::new()
+        .text("a")
+        .wait(Duration::from_secs(60))
+        .text("b");
+    let server = MockServer::start([Reply::openai(&answer)]).await.unwrap();
+    let client = Client::openai(server.url()).build().unwrap();
+
+    let mut stream = client.stream(request()).await.unwrap();
+    assert!(matches!(stream.next().await, Some(Ok(Event::Text(_)))));
+    drop(stream);
+    assert!(server.closed_within(Duration::from_secs(1)).await);
+}
+
+#[tokio::test]
 async fn an_answer_read_to_its_end_is_not_counted_as_closed() {
     let script = Scripted::new([Reply::openai(&Answer::new().text("a"))]);
     let client = Client::openai("http://127.0.0.1:1")

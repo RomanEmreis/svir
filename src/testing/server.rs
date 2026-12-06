@@ -215,7 +215,15 @@ async fn respond(socket: &mut TcpStream, response: &Response) -> io::Result<()> 
                 socket.write_all(bytes).await?;
                 socket.flush().await?;
             }
-            Piece::Wait(duration) => tokio::time::sleep(*duration).await,
+            // The client may let go during the wait: watch for it, not only for the next write.
+            Piece::Wait(duration) => {
+                if tokio::time::timeout(*duration, closed(socket))
+                    .await
+                    .is_ok()
+                {
+                    return Err(io::ErrorKind::ConnectionAborted.into());
+                }
+            }
         }
     }
 
@@ -224,15 +232,20 @@ async fn respond(socket: &mut TcpStream, response: &Response) -> io::Result<()> 
 
 /// Keeps the connection open, sending nothing, until the client closes it.
 async fn wait_for_close(socket: &mut TcpStream, shared: &Shared) {
+    closed(socket).await;
+
+    shared.close();
+}
+
+/// Resolves when the client closes the connection. Anything it sends is read past.
+async fn closed(socket: &mut TcpStream) {
     let mut block = [0; READ_BLOCK];
     loop {
         match socket.read(&mut block).await {
-            Ok(0) | Err(_) => break,
+            Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
     }
-
-    shared.close();
 }
 
 /// Reads one request: its head, and its body by `Content-Length` or chunked.
