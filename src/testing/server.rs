@@ -30,9 +30,6 @@ const HEAD_END: &[u8] = b"\r\n\r\n";
 /// The end of a line, and of a chunk's size or data.
 const LINE_END: &[u8] = b"\r\n";
 
-/// The last chunk of a chunked body, with no trailers.
-const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
-
 /// The replies left, shared by the connections.
 type Replies = Arc<Mutex<VecDeque<Reply>>>;
 
@@ -293,14 +290,18 @@ async fn read_request(socket: &mut TcpStream) -> Option<Received> {
             body.extend_from_slice(&block[..read]);
         }
     } else if chunked {
-        while find(&body, LAST_CHUNK).is_none() {
+        // The end is the last chunk at a chunk boundary: its bytes may also occur inside a chunk.
+        body = loop {
+            let (data, complete) = dechunk(&body);
+            if complete {
+                break data;
+            }
             let read = socket.read(&mut block).await.ok()?;
             if read == 0 {
-                break;
+                break data;
             }
             body.extend_from_slice(&block[..read]);
-        }
-        body = dechunk(&body);
+        };
     }
 
     Some(Received {
@@ -317,26 +318,49 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-/// The data of a chunked body, as far as it is well formed.
-fn dechunk(mut rest: &[u8]) -> Vec<u8> {
+/// The data of a chunked body as far as it has arrived, and whether the body is complete: its
+/// last chunk and trailers have arrived, or it is malformed, and what follows is not read.
+fn dechunk(mut rest: &[u8]) -> (Vec<u8>, bool) {
     let mut data = Vec::new();
-    while let Some(at) = find(rest, LINE_END) {
-        let size = std::str::from_utf8(&rest[..at])
-            .ok()
-            .and_then(|size| usize::from_str_radix(size.trim(), 16).ok())
-            .unwrap_or(0);
-        let start = at + LINE_END.len();
-        let Some(chunk) = rest.get(start..start + size).filter(|_| size > 0) else {
-            break;
+    loop {
+        let Some(at) = find(rest, LINE_END) else {
+            return (data, false);
         };
 
-        data.extend_from_slice(chunk);
-        rest = rest
-            .get(start + size + LINE_END.len()..)
-            .unwrap_or_default();
-    }
+        // A chunk extension follows the size after `;`.
+        let line = &rest[..at];
+        let digits = line.split(|&byte| byte == b';').next().unwrap_or_default();
+        let Some(size) = std::str::from_utf8(digits)
+            .ok()
+            .and_then(|digits| usize::from_str_radix(digits.trim(), 16).ok())
+        else {
+            return (data, true);
+        };
+        let start = at + LINE_END.len();
 
-    data
+        if size == 0 {
+            // Trailers, if any, end with an empty line.
+            let trailers = &rest[start..];
+            let complete = trailers.starts_with(LINE_END) || find(trailers, HEAD_END).is_some();
+            return (data, complete);
+        }
+
+        let Some(end) = start.checked_add(size) else {
+            return (data, true);
+        };
+        let (Some(chunk), Some(after)) = (rest.get(start..end), rest.get(end..)) else {
+            return (data, false);
+        };
+        if after.len() < LINE_END.len() {
+            return (data, false);
+        }
+        if !after.starts_with(LINE_END) {
+            return (data, true);
+        }
+
+        data.extend_from_slice(chunk);
+        rest = &after[LINE_END.len()..];
+    }
 }
 
 #[cfg(test)]
@@ -345,7 +369,29 @@ mod tests {
 
     #[test]
     fn a_chunked_body_is_its_chunks_joined() {
-        assert_eq!(dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), b"abcde");
-        assert_eq!(dechunk(b"9\r\nabc"), b"");
+        assert_eq!(
+            dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"),
+            (b"abcde".to_vec(), true)
+        );
+        assert_eq!(
+            dechunk(b"3;ext=1\r\nabc\r\n0\r\nx-sum: 1\r\n\r\n"),
+            (b"abc".to_vec(), true)
+        );
+    }
+
+    #[test]
+    fn a_chunked_body_is_complete_only_at_its_last_chunk() {
+        // A chunk of 16 bytes that begin with a line end holds what looks like the last chunk.
+        assert_eq!(dechunk(b"10\r\n\r\n"), (Vec::new(), false));
+        assert_eq!(dechunk(b"3\r\nabc\r\n0\r\n"), (b"abc".to_vec(), false));
+        assert_eq!(dechunk(b"3\r\nabc"), (Vec::new(), false));
+        assert_eq!(dechunk(b"3\r\nabc\r"), (Vec::new(), false));
+        assert_eq!(dechunk(b"3\r\nab"), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_malformed_chunked_body_ends_where_it_breaks() {
+        assert_eq!(dechunk(b"2\r\nab\r\nzz\r\n"), (b"ab".to_vec(), true));
+        assert_eq!(dechunk(b"2\r\nabXY"), (Vec::new(), true));
     }
 }
