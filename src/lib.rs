@@ -54,6 +54,8 @@ pub mod openai;
 mod status;
 #[cfg(feature = "client")]
 mod stream;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 #[cfg(feature = "client")]
 pub use client::{Client, ClientBuilder, Model};

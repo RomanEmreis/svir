@@ -11,6 +11,7 @@ use svir::{
     ToolCall, ToolResult,
 };
 
+#[cfg(feature = "testing")]
 pub mod server;
 
 /// The cases of one directory of the suite, by name, in order.

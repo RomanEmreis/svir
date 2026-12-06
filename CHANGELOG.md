@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   which go back to the Responses API with the answer, whatever
   `send_reasoning` says, and never to another API (D59). `id` is absent from
   the serde form when unset, so stored reasoning reads as before.
+* **`svir::testing`**, behind the new `testing` feature, for an application's
+  own tests (P22). A `Reply` scripts what the model server does with one
+  request: a status, headers, a body in pieces with waits between them, a
+  stall, no answer at all, or a refusal. `MockServer` plays the script as an
+  HTTP server on loopback, `Scripted` as a `Backend` with no socket; both
+  record the requests they receive and the responses the client let go. An
+  `Answer` describes text, reasoning, tool calls, usage, and how the answer
+  ends, and `Reply::openai`, `Reply::openai_responses`, and
+  `Reply::anthropic` stream it as each wire API does. The feature adds no
+  dependency beyond tokio's `net`.
 
 ## 0.2.1
 

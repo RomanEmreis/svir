@@ -108,6 +108,9 @@ On top of that core, opt-in:
 - **Tools**: a `Toolbox` trait for anything that describes tools to a model and answers its
   calls, and `Tools`, a plain registry of typed handlers. No macros: tools defined for MCP with
   neva can be handed to a model through neva's side of the bridge.
+- **Testing**: a scripted model server for the application's own tests (feature `testing`), on
+  loopback or as an HTTP backend with no socket, with answers, tool calls, stalls, and errors
+  written as each wire API streams them.
 
 Not covered, on purpose: an agent loop, session history, storage, and MCP. Those belong to the
 application; svir gives it the pieces to build them.

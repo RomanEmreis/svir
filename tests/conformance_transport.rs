@@ -1,9 +1,8 @@
 //! Runs the transport cases of the conformance suite: `tests/conformance/transport/*.json` for
 //! Chat Completions, `tests/conformance/responses/transport/*.json` for Responses, and
 //! `tests/conformance/anthropic/transport/*.json` for Messages, in the format described in
-//! `tests/conformance/README.md`, against a scripted server on loopback.
+//! `tests/conformance/README.md`, against `svir::testing::MockServer`.
 
-#![cfg(feature = "client")]
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -11,7 +10,7 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{Attachments, server::Server};
+use common::{Attachments, server};
 use serde_json::{Value, json};
 use svir::{Client, Error, Event, Request};
 
@@ -251,8 +250,8 @@ async fn run(api: Api, dir: &Path, case: &Value) -> Vec<String> {
     }
 
     for url in urls {
-        let server = Server::start(dir, case["server"].as_array().unwrap()).await;
-        let client = match client(api, config, &url.replace("{server}", &server.base)) {
+        let server = server::start(dir, case["server"].as_array().unwrap()).await;
+        let client = match client(api, config, &url.replace("{server}", server.url())) {
             Ok(client) => client,
             Err(error) => {
                 diffs.push(format!("{url}: the client was not built: {error}"));
@@ -277,7 +276,7 @@ async fn run(api: Api, dir: &Path, case: &Value) -> Vec<String> {
             diffs.push("the connection was not closed".into());
         }
 
-        diffs.extend(common::server::check_requests(
+        diffs.extend(server::check_requests(
             &case["expect_requests"],
             &server.requests(),
         ));

@@ -77,6 +77,8 @@ Dry and to the point:
   A unit test is for what data cannot express.
 - The default test run is deterministic and needs no model, network, or credentials.
   Tests against a real server live in `tests/live.rs` and are ignored unless asked for.
+- The transport cases, the layers, and the tool loop run on `svir::testing`, the scripted server
+  callers use, and so need `--features testing` or `--all-features`.
 - The serde form of a public type is a contract, pinned in `tests/serde_contract.rs`.
 
 ### Before you push
@@ -90,8 +92,10 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy --no-default-features --all-targets -- -D warnings
 cargo clippy --features tls-ring --all-targets -- -D warnings
 cargo clippy --features tls-aws-lc --all-targets -- -D warnings
+cargo clippy --features testing --all-targets -- -D warnings
 cargo clippy --all-features --all-targets -- -D warnings
 cargo test
+cargo test --features testing
 cargo test --all-features
 ```
 

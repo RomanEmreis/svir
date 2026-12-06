@@ -23,6 +23,9 @@ const DETAIL_MESSAGE: &str = "msg";
 /// The media type of an answer stream.
 pub(crate) const EVENT_STREAM: &str = "text/event-stream";
 
+/// The media type of a request body, and of an error a server explains.
+pub(crate) const JSON: &str = "application/json";
+
 /// Whether the kind of this status depends on the response body: a rejected request may be a
 /// context overflow or a blocked prompt, which only the body tells.
 pub(crate) fn kind_is_in_body(status: u16) -> bool {

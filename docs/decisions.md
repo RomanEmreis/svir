@@ -154,14 +154,16 @@ Everyday imports come from `svir::prelude`.
 | `tls-aws-lc` | HTTPS: rustls with the aws-lc-rs provider and the webpki roots (D34) |
 | `schemars` | `Tools::add`: tool input schemas derived from the types of handlers' arguments |
 | `tracing` | The `Trace` layer |
-| `testing` | `MockServer` (the conformance suite's scripted loopback server) and scripted event streams |
+| `testing` | `MockServer` and `Scripted`: a scripted model server on loopback or as a backend (P22) |
 
 A crate family is for later, when a second wire API or a heavy optional part justifies it. A
 wire API is not a feature unless it brings dependencies of its own (D56).
 
 *Revised 2026-09-30: `svir-macros` and the `macros` feature were dropped with `#[tool]`. Revised
 2026-09-30: the transport is hyper, not reqwest, and `tls` is its own feature (D25). Revised
-2026-11-25, for 0.2: `tls` is `tls-ring`, and neither TLS feature is on by default (D34).*
+2026-11-25, for 0.2: `tls` is `tls-ring`, and neither TLS feature is on by default (D34).
+Revised 2026-12-06: scripted event streams became `Scripted`, a backend, so that tests without
+a socket still run through the client (P22).*
 
 ### D15. Layers and middleware
 
@@ -1216,6 +1218,32 @@ in bytes, which never underestimates text, with each image counted as no more th
   `Protocol` in strict mode and read past in lenient mode, as metadata is. An item still open
   at the end is `Protocol`, unless the answer stopped short (`Length` or `ContentFilter`).
 - The end of the input before the answer ends is `TruncatedStream`.
+
+### P22. The `testing` feature
+
+`svir::testing`, behind `testing` (D14), is for a caller's own tests: the model server played from
+a script, over a socket or without one. It brings no dependency of its own, only tokio's `net`.
+
+- A `Reply` is what the server does with one request: a status, headers, and a body in pieces,
+  with waits between them; then the end of the response, or a stall that keeps it open until the
+  client closes it. `Reply::hang` never sends the headers, and `Reply::refuse` stands for a
+  request that never reached the server.
+- One script, two players. `MockServer` is an HTTP server on loopback: it answers the requests it
+  receives with the replies in order, each on its own connection, with `connection: close` and no
+  `Content-Length`, and a request beyond the script with a 500. `Scripted` is a `Backend` (D25)
+  that plays the same replies with no socket, its body a named stream (D27). Both record the
+  requests they receive, the body read whole, and the responses the client closed before they
+  were over, so a test can check what was sent and that a cancelled answer was let go. The
+  server cannot refuse one connection of many: it closes the connection without reading it.
+- An `Answer` is a common answer in neutral terms: text, reasoning, tool calls, waits, usage, and
+  how it ends (finished, cut off by the output limit, failed with an error inside the stream, or
+  truncated). `Reply::openai`, `Reply::openai_responses`, and `Reply::anthropic` write it as the
+  client of the same name reads it: the decoders are the judge, and each writing is tested
+  against them.
+- The conformance runner plays its transport cases on `MockServer`, and the layer and tool-loop
+  tests on `Scripted`, so the published API is the one the suite runs on.
+- Replies, answers, and recorded requests are fixtures, not protocol data: they are
+  `#[non_exhaustive]` but have no serde form (D22), like `HttpRequest`.
 
 ## Open
 

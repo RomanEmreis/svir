@@ -424,10 +424,7 @@ impl<B: Backend> Client<B> {
     fn request(&self, method: Method, url: String, body: Option<HttpBody>) -> HttpRequest {
         let mut headers = Vec::new();
         if body.is_some() {
-            headers.push((
-                CONTENT_TYPE.as_str().to_owned(),
-                "application/json".to_owned(),
-            ));
+            headers.push((CONTENT_TYPE.as_str().to_owned(), status::JSON.to_owned()));
             headers.push((ACCEPT.as_str().to_owned(), status::EVENT_STREAM.to_owned()));
         }
         if self.inner.wire == Wire::Messages {
