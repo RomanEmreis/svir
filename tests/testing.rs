@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use svir::layer::Timeout;
 use svir::prelude::*;
 use svir::testing::{Answer, MockServer, Reply, Scripted};
 use svir::{ClientBuilder, ToolCallDelta};
@@ -288,6 +289,21 @@ async fn a_hanging_server_times_out() {
     assert!(start.elapsed() < Duration::from_secs(2));
     assert_eq!(server.requests().len(), 1);
     assert!(server.closed_within(Duration::from_secs(1)).await);
+}
+
+#[tokio::test]
+async fn a_hanging_backend_sees_the_request_let_go() {
+    let script = Scripted::new([Reply::hang()]);
+    let client = Client::openai("http://127.0.0.1:1")
+        .http(script.clone())
+        .layer(Timeout::first_token(Duration::from_millis(100)))
+        .build()
+        .unwrap();
+
+    let error = client.complete(request()).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert_eq!(script.requests().len(), 1);
+    assert_eq!(script.closed(), 1);
 }
 
 #[tokio::test]

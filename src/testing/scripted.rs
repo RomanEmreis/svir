@@ -81,7 +81,8 @@ impl Scripted {
         self.shared.requests()
     }
 
-    /// How many responses the client closed before they were over: a stalled response always is.
+    /// How many responses the client closed before they were over: a stalled response, or one
+    /// that never got its headers, always is.
     pub fn closed(&self) -> usize {
         self.shared.closed()
     }
@@ -124,6 +125,8 @@ impl Backend for Scripted {
             }
             Action::Hang => {
                 self.shared.received(read(request).await?);
+                // The send is dropped only when the client gives up on it.
+                let _closed = Closed(self.shared.clone());
                 return std::future::pending().await;
             }
             Action::Respond(response) => response,
@@ -133,6 +136,15 @@ impl Backend for Scripted {
         let body = ScriptedBody::new(response.pieces, response.stall, self.shared.clone());
 
         Ok(HttpResponse::new(response.status, response.headers, body))
+    }
+}
+
+/// Counts the client closing the exchange when dropped.
+struct Closed(Shared);
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
