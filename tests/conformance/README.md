@@ -99,8 +99,8 @@ An error:
 Either outcome may add `visible_by_chunk`: one boolean per pushed chunk, true when that push
 delivered at least one non-empty text or reasoning delta. Valid only for `chunks` pushed as given.
 
-`{"open": "O7"}` in place of an outcome means there is no expectation yet for that mode; the
-runner skips it.
+`{"open": "O<n>"}` in place of an outcome, naming an open decision, means there is no
+expectation yet for that mode; the runner skips it.
 
 ### Fixtures
 

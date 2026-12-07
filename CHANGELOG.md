@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   ends, and `Reply::openai`, `Reply::openai_responses`, and
   `Reply::anthropic` stream it as each wire API does. The feature adds no
   dependency beyond tokio's `net`.
+* **`Retry-After` as an HTTP date**: `error.retry_after()` reads
+  `Retry-After: Wed, 21 Oct 2037 07:28:00 GMT` as well as a number of
+  seconds, counted from the response's `Date`, or from the local clock when
+  there is none, and capped at 30 seconds like the seconds (D62). A date
+  already past is a delay of zero. Such a value used to be ignored, and the
+  `Retry` layer fell back to its own backoff.
 
 ## 0.2.1
 

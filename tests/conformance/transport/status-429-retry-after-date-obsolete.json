@@ -1,0 +1,13 @@
+{
+  "description": "Retry-After in an obsolete HTTP date form is ignored: only the IMF-fixdate is read.",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 429,
+      "headers": {"content-type": "application/json", "retry-after": "Sunday, 06-Nov-94 08:49:37 GMT"},
+      "body": "{\"error\":{\"code\":\"rate_limit\",\"message\":\"secret-server-detail\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "rate_limited", "retryable": true, "retry_after_ms": null}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

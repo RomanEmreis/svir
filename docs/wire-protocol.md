@@ -400,7 +400,7 @@ very end (`done<thi`) is text.
 | Status | Meaning |
 | --- | --- |
 | 401, 403 | Authentication. Some servers stall the error body; do not wait for it. |
-| 429 | Rate limited. `Retry-After` may be present, in seconds. |
+| 429 | Rate limited. `Retry-After` may be present: in seconds, or, as HTTP allows, an HTTP date. |
 | 408, 504 | Timeout |
 | 500, 502, 503 | Transient server or gateway failure |
 | 400, 413, 422 | Request rejected. The body is `{"error":{"code":...,"message":...}}` on most servers |

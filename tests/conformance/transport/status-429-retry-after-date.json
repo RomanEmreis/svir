@@ -1,13 +1,17 @@
 {
-  "description": "Retry-After as an HTTP date.",
+  "description": "Retry-After as an HTTP date is the delay from the response's Date.",
   "config": {"base_url": "{server}/v1"},
   "server": [
     {
       "status": 429,
-      "headers": {"content-type": "application/json", "retry-after": "Wed, 21 Oct 2037 07:28:00 GMT"},
+      "headers": {
+        "content-type": "application/json",
+        "date": "Wed, 21 Oct 2037 07:27:55 GMT",
+        "retry-after": "Wed, 21 Oct 2037 07:28:00 GMT"
+      },
       "body": "{\"error\":{\"code\":\"rate_limit\",\"message\":\"secret-server-detail\"}}"
     }
   ],
-  "calls": [{"expect": {"open": "O7"}}],
+  "calls": [{"expect": {"error": "rate_limited", "retryable": true, "retry_after_ms": 5000}}],
   "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
 }
