@@ -39,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   already past is a delay of zero. Such a value used to be ignored, and the
   `Retry` layer fell back to its own backoff.
 
+### Security
+
+* **`serde_json` 1.0.157 at the least**, the first release with the fixes
+  for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. svir reads the server's
+  events and error bodies as `serde_json::Value`, which the second is
+  about; it does not use `RawValue`, which the first is about.
+
 ## 0.2.1
 
 ### Fixed
