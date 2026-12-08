@@ -15,8 +15,8 @@ use std::{
 };
 
 use ::hyper::header::{
-    ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
-    HeaderValue, RETRY_AFTER, TRANSFER_ENCODING,
+    ACCEPT, AUTHORIZATION, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, DATE, HOST, HeaderMap,
+    HeaderName, HeaderValue, RETRY_AFTER, TRANSFER_ENCODING,
 };
 use bytes::Bytes;
 use futures_core::Stream;
@@ -470,11 +470,12 @@ impl<B: Backend> Client<B> {
             MESSAGE_WAIT
         };
         let body = read_some(&mut response.body, ERROR_BODY_LIMIT, wait).await;
-        status::classify(
-            response.status,
+        let delay = status::retry_after(
             response.header(RETRY_AFTER.as_str()),
-            &body,
-        )
+            response.header(DATE.as_str()),
+        );
+
+        status::classify(response.status, delay, &body)
     }
 }
 

@@ -17,8 +17,7 @@ Order of work for the first release. Each step is reviewable on its own. Decisio
    and from memory.
 5. **Transport and compatibility.** Done: `Client` and its builder, `EventStream`, the HTTP seam
    with the hyper backend, authentication, status mapping, timeouts, cancellation, optional-field
-   learning, and model listing. All 59 transport cases pass in `tests/conformance_transport.rs`;
-   the `Retry-After` date case (O7) is pending.
+   learning, and model listing. All 62 transport cases pass in `tests/conformance_transport.rs`.
 6. **Layers.** Done: `svir::layer::{Layer, Next}`, `.layer(..)` and `.wrap(..)`, `Retry`,
    `Timeout`, and `Trace`, with the stream methods they use (D28). Tested against a scripted
    backend in `tests/layers.rs`.

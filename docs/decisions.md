@@ -1004,6 +1004,25 @@ the day one is added, as D55 says of the Messages API.
 - An output item type or a content part type it does not know may carry the answer:
   `Unsupported` in strict mode, skipped in lenient mode (P8).
 
+### D62. `Retry-After` as an HTTP date
+
+Resolves O7. A `Retry-After` is a number of seconds or an HTTP date (RFC 9110 Section 10.2.3).
+svir reads both, and caps either delay at 30 seconds.
+
+- The delay of a date is counted from the response's `Date` when it has one that parses, and
+  from the local clock otherwise. Both dates then come from the server's clock, so the wait does
+  not depend on the client's and the server's clocks agreeing. An origin server with a clock
+  sends `Date` on every 4xx response, a 429 among them, and may on a 5xx (RFC 9110 Section
+  6.6.1).
+- A date already past is no wait at all, a delay of zero, as `Retry-After: 0` is: the server
+  allows a retry now. It is not `None`, which would leave the `Retry` layer to its own backoff.
+- Only the IMF-fixdate is read, `Sun, 06 Nov 1994 08:49:37 GMT`, the one form a sender
+  generates. RFC 9110 Section 5.6.7 asks a recipient to accept the two obsolete forms as well,
+  RFC 850 and asctime; no model server is known to send them. A value svir cannot read is
+  ignored, as before.
+- svir parses the date itself: the form is fixed, and one header does not justify a date
+  library.
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is
@@ -1250,7 +1269,6 @@ a script, over a socket or without one. It brings no dependency of its own, only
 - **O6. Other wire APIs.** The client shape is settled (D13), the Anthropic Messages API is the
   second (D50-D55), and the OpenAI Responses API the third (D57-D61). Open: others, and how each
   maps the neutral types.
-- **O7. `Retry-After` as an HTTP date.** Only numeric seconds are handled today.
 - **O9. An optional loop helper.** See D6.
 - **O10. Model listing.** Is the non-chat model filter part of svir or of the application?
 - **O17. The HTTP seam on `http` types.** `HttpRequest` and `HttpResponse` carry headers as
@@ -1296,4 +1314,5 @@ Resolved: O1 (API names and DX) by D13-D18, O2 (`<think>` splitting) by D23, O4 
 messages) by D19, O3 (compatibility retry versus context overflow) by D26, O8 (tool arguments)
 by D18, O11 (assistant content with tool calls) by D24, O13 (errors inside the stream) by D29,
 O15 (an overflow without a code) by D30, O16 (whitespace before the answer) by D31, O12
-(answer-changing anomalies in lenient mode) by D35, O14 (failed tool results) by D37, O5 (admission for images) by D49.
+(answer-changing anomalies in lenient mode) by D35, O14 (failed tool results) by D37, O5 (admission
+for images) by D49, O7 (`Retry-After` as an HTTP date) by D62.

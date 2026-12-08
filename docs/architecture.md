@@ -425,8 +425,9 @@ Every failure is a typed kind with a `retryable` flag and an optional retry dela
 | `Attachment` | no | An attachment could not be read or changed size since it was recorded (P13) |
 | `Config` | no | The client configuration is invalid: the URL (P4) or the source of the API key (D17) |
 
-`Retry-After` in seconds is honored and capped at 30 seconds. svir classifies; retrying is the
-caller's decision, or the opt-in `Retry` layer's (D16). Error values never contain credentials,
+`Retry-After` is honored, in seconds or as an HTTP date counted from the response's `Date`
+(D62), and capped at 30 seconds. svir classifies; retrying is the caller's decision, or the
+opt-in `Retry` layer's (D16). Error values never contain credentials,
 request URLs, or headers. The server's own message is available through
 `error.server_message()`, cut to 4 KiB, and kept out of `Debug` and `Display` (D19). Everything
 else a caller or a layer needs is on the error: `kind()`, `is_retryable()`, `retry_after()`,

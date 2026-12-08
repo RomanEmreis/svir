@@ -1,11 +1,11 @@
 //! What a response status means, and what the server said about it.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
 use crate::{
-    Error, ErrorKind, overflow,
+    Error, ErrorKind, date, overflow,
     wire::{CODE, ERROR, MESSAGE},
 };
 
@@ -32,8 +32,33 @@ pub(crate) fn kind_is_in_body(status: u16) -> bool {
     matches!(status, 400 | 413 | 422)
 }
 
-/// The error for a response that is not a success.
-pub(crate) fn classify(status: u16, retry_after: Option<&str>, body: &[u8]) -> Error {
+/// The delay a response's `Retry-After` asks for, given its `Date` (D62).
+pub(crate) fn retry_after(value: Option<&str>, date: Option<&str>) -> Option<Duration> {
+    delay(value?, date, SystemTime::now())
+}
+
+/// A `Retry-After` in seconds, or as an HTTP date counted from the response's `Date`, which
+/// the server's own clock wrote, or from `now` when there is none that parses. A date already
+/// past is no wait at all. Either is capped at 30 seconds.
+fn delay(value: &str, date: Option<&str>, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+
+    let delay = match value.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(_) => {
+            let until = date::parse(value)?;
+            let from = date
+                .and_then(|date| date::parse(date.trim()))
+                .unwrap_or(now);
+            until.duration_since(from).unwrap_or_default()
+        }
+    };
+
+    Some(delay.min(RETRY_AFTER_LIMIT))
+}
+
+/// The error for a response that is not a success, with the delay its `Retry-After` asks for.
+pub(crate) fn classify(status: u16, retry_after: Option<Duration>, body: &[u8]) -> Error {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let reported = parsed.as_ref().and_then(|body| body.get(ERROR));
 
@@ -78,11 +103,7 @@ pub(crate) fn classify(status: u16, retry_after: Option<&str>, body: &[u8]) -> E
         .with_detail(format!("HTTP {status}"))
         .with_status(status);
 
-    let delay = retry_after
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(|seconds| Duration::from_secs(seconds).min(RETRY_AFTER_LIMIT));
-
-    if let Some(delay) = delay {
+    if let Some(delay) = retry_after {
         error = error.with_retry_after(delay);
     }
 
@@ -175,12 +196,85 @@ mod tests {
         assert!(!classify(400, None, filtered.as_bytes()).is_retryable());
     }
 
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// The time an IMF-fixdate names, which the tests write by hand.
+    fn at(text: &str) -> SystemTime {
+        date::parse(text).unwrap()
+    }
+
     #[test]
-    fn retry_after_is_seconds_capped() {
-        let delay = |value| classify(429, Some(value), b"").retry_after();
-        assert_eq!(delay("2"), Some(Duration::from_secs(2)));
-        assert_eq!(delay("120"), Some(Duration::from_secs(30)));
-        assert_eq!(delay("Wed, 21 Oct 2037 07:28:00 GMT"), None);
+    fn retry_after_in_seconds_is_capped() {
+        let now = at("Wed, 21 Oct 2037 07:00:00 GMT");
+        let delay = |value| delay(value, None, now);
+
+        assert_eq!(delay("2"), Some(2 * SECOND));
+        assert_eq!(delay(" 2 "), Some(2 * SECOND));
+        assert_eq!(delay("0"), Some(Duration::ZERO));
+        assert_eq!(delay("120"), Some(30 * SECOND));
+        assert_eq!(delay("-1"), None);
+        assert_eq!(delay("soon"), None);
+        assert_eq!(delay(""), None);
+    }
+
+    #[test]
+    fn retry_after_as_a_date_counts_from_the_responses_date() {
+        // The local clock is an hour behind the server's: the server's own Date tells the wait.
+        let now = at("Wed, 21 Oct 2037 06:27:55 GMT");
+        let until = "Wed, 21 Oct 2037 07:28:00 GMT";
+        let delay = |date| delay(until, Some(date), now);
+
+        assert_eq!(delay("Wed, 21 Oct 2037 07:27:55 GMT"), Some(5 * SECOND));
+        assert_eq!(delay(" Wed, 21 Oct 2037 07:27:55 GMT "), Some(5 * SECOND));
+        assert_eq!(delay("Wed, 21 Oct 2037 07:28:00 GMT"), Some(Duration::ZERO));
+        assert_eq!(delay("Wed, 21 Oct 2037 07:29:00 GMT"), Some(Duration::ZERO));
+        assert_eq!(delay("Wed, 21 Oct 2037 07:27:00 GMT"), Some(30 * SECOND));
+    }
+
+    #[test]
+    fn retry_after_as_a_date_counts_from_now_without_a_date() {
+        let until = "Wed, 21 Oct 2037 07:28:00 GMT";
+        let delay = |date, now| delay(until, date, at(now));
+
+        assert_eq!(
+            delay(None, "Wed, 21 Oct 2037 07:27:50 GMT"),
+            Some(10 * SECOND)
+        );
+        assert_eq!(
+            delay(None, "Wed, 21 Oct 2037 07:30:00 GMT"),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            delay(None, "Wed, 21 Oct 2037 06:00:00 GMT"),
+            Some(30 * SECOND)
+        );
+        // A Date that does not parse is as good as none.
+        assert_eq!(
+            delay(Some("yesterday"), "Wed, 21 Oct 2037 07:27:50 GMT"),
+            Some(10 * SECOND)
+        );
+    }
+
+    #[test]
+    fn retry_after_in_another_date_form_is_no_delay() {
+        let now = at("Sun, 06 Nov 1994 08:00:00 GMT");
+        let date = Some("Sun, 06 Nov 1994 08:00:00 GMT");
+
+        assert_eq!(delay("Sunday, 06-Nov-94 08:49:37 GMT", date, now), None);
+        assert_eq!(delay("Sun Nov  6 08:49:37 1994", date, now), None);
+    }
+
+    #[test]
+    fn the_delay_is_on_the_error() {
+        let error = classify(429, Some(2 * SECOND), b"");
+        assert_eq!(error.retry_after(), Some(2 * SECOND));
+        assert_eq!(classify(429, None, b"").retry_after(), None);
+
+        // No Retry-After is no delay, whatever the Date says.
+        assert_eq!(
+            retry_after(None, Some("Sun, 06 Nov 1994 08:00:00 GMT")),
+            None
+        );
     }
 
     #[test]

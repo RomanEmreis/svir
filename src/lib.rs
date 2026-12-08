@@ -46,6 +46,8 @@ mod wire;
 #[cfg(feature = "client")]
 mod client;
 #[cfg(feature = "client")]
+mod date;
+#[cfg(feature = "client")]
 pub mod http;
 #[cfg(feature = "client")]
 pub mod layer;
