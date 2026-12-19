@@ -18,7 +18,10 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{Encoding, Segment, attachment, encode, escape::Utf8Check, not_utf8, unreadable};
+use super::{
+    At, Encoding, Segment, attachment, encode, escape::Utf8Check, not_declared, not_utf8,
+    unreadable,
+};
 use crate::{Error, Source};
 
 /// A [`Body`](super::Body) being read: its blocks, in order.
@@ -42,16 +45,19 @@ enum State {
         left: u64,
         encoded_left: u64,
         encoding: Encoding,
+        at: At,
+        declared: bool,
     },
     /// A file is being read into the block buffer.
     Reading(Reading),
     /// The recorded size is used up. One more read confirms the file ends there; then `out`, the
     /// last block, goes out.
-    Probing { file: File, out: Bytes },
+    Probing { file: File, out: Bytes, at: At },
     /// An attachment held in memory.
     Memory {
         data: Bytes,
-        at: usize,
+        /// How much of `data` is sent.
+        offset: usize,
         encoding: Encoding,
     },
     /// Finished, or failed.
@@ -70,6 +76,10 @@ struct Reading {
     /// Text goes inside a JSON string, so it is checked to be UTF-8 as it is read: it may have
     /// been measured by the caller, or not read at all before.
     utf8: Utf8Check,
+    /// Where the file is in the request.
+    at: At,
+    /// Whether the encoded length is the caller's.
+    declared: bool,
 }
 
 impl BodyStream {
@@ -88,7 +98,7 @@ impl Stream for BodyStream {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = &mut *self;
-        let fail = |error: Error| Poll::Ready(Some(Err(error)));
+        let fail = |at: At, error: Error| Poll::Ready(Some(Err(at.mark(error))));
         loop {
             // The state is `Done` while it is taken: an early return on an error ends the stream.
             match std::mem::replace(&mut this.state, State::Done) {
@@ -107,7 +117,7 @@ impl Stream for BodyStream {
                     }) => {
                         this.state = State::Memory {
                             data,
-                            at: 0,
+                            offset: 0,
                             encoding,
                         };
                     }
@@ -116,12 +126,16 @@ impl Stream for BodyStream {
                         size,
                         encoded,
                         encoding,
+                        at,
+                        declared,
                     }) => {
                         this.state = State::Opening {
                             task: tokio::task::spawn_blocking(move || std::fs::File::open(path)),
                             left: size,
                             encoded_left: encoded,
                             encoding,
+                            at,
+                            declared,
                         };
                     }
                 },
@@ -131,6 +145,8 @@ impl Stream for BodyStream {
                     left,
                     encoded_left,
                     encoding,
+                    at,
+                    declared,
                 } => match Pin::new(&mut task).poll(cx) {
                     Poll::Pending => {
                         this.state = State::Opening {
@@ -138,6 +154,8 @@ impl Stream for BodyStream {
                             left,
                             encoded_left,
                             encoding,
+                            at,
+                            declared,
                         };
                         return Poll::Pending;
                     }
@@ -149,23 +167,31 @@ impl Stream for BodyStream {
                             encoding,
                             filled: 0,
                             utf8: Utf8Check::default(),
+                            at,
+                            declared,
                         });
                     }
-                    Poll::Ready(Ok(Err(source))) => return fail(unreadable(source)),
-                    Poll::Ready(Err(source)) => return fail(unreadable(io::Error::other(source))),
+                    Poll::Ready(Ok(Err(source))) => return fail(at, unreadable(source)),
+                    Poll::Ready(Err(source)) => {
+                        return fail(at, unreadable(io::Error::other(source)));
+                    }
                 },
 
-                State::Memory { data, at, encoding } => {
-                    if at >= data.len() {
+                State::Memory {
+                    data,
+                    offset,
+                    encoding,
+                } => {
+                    if offset >= data.len() {
                         this.state = State::Idle;
                         continue;
                     }
-                    let end = data.len().min(at + this.block);
+                    let end = data.len().min(offset + this.block);
                     let mut out = Vec::new();
-                    encode(&data[at..end], encoding, &mut out);
+                    encode(&data[offset..end], encoding, &mut out);
                     this.state = State::Memory {
                         data,
-                        at: end,
+                        offset: end,
                         encoding,
                     };
                     return Poll::Ready(Some(Ok(Bytes::from(out))));
@@ -182,7 +208,9 @@ impl Stream for BodyStream {
                                 this.state = State::Reading(reading);
                                 return Poll::Pending;
                             }
-                            Poll::Ready(Err(source)) => return fail(unreadable(source)),
+                            Poll::Ready(Err(source)) => {
+                                return fail(reading.at, unreadable(source));
+                            }
                             Poll::Ready(Ok(())) if buffer.filled().is_empty() => {
                                 at_end = true;
                                 break;
@@ -193,11 +221,11 @@ impl Stream for BodyStream {
 
                     let read = reading.filled as u64;
                     if read > reading.left || (at_end && read != reading.left) {
-                        return fail(changed());
+                        return fail(reading.at, resized());
                     }
                     if reading.filled == 0 {
                         if reading.encoded_left != 0 {
-                            return fail(changed());
+                            return fail(reading.at, misencoded(reading.declared));
                         }
                         this.state = State::Idle;
                         continue;
@@ -208,14 +236,14 @@ impl Stream for BodyStream {
                     if reading.encoding == Encoding::JsonString
                         && (!reading.utf8.push(block) || (left == 0 && !reading.utf8.finish()))
                     {
-                        return fail(not_utf8());
+                        return fail(reading.at, not_utf8());
                     }
 
                     let mut out = Vec::new();
                     encode(block, reading.encoding, &mut out);
                     let Some(encoded_left) = reading.encoded_left.checked_sub(out.len() as u64)
                     else {
-                        return fail(changed());
+                        return fail(reading.at, misencoded(reading.declared));
                     };
                     let out = Bytes::from(out);
                     if left > 0 {
@@ -230,7 +258,7 @@ impl Stream for BodyStream {
                     // The recorded size is used up: the file must have encoded to exactly the
                     // promised length, and must end here.
                     if encoded_left != 0 {
-                        return fail(changed());
+                        return fail(reading.at, misencoded(reading.declared));
                     }
                     if at_end {
                         this.state = State::Idle;
@@ -239,20 +267,21 @@ impl Stream for BodyStream {
                     this.state = State::Probing {
                         file: reading.file,
                         out,
+                        at: reading.at,
                     };
                 }
 
-                State::Probing { mut file, out } => {
+                State::Probing { mut file, out, at } => {
                     let mut byte = [0u8; 1];
                     let mut buffer = ReadBuf::new(&mut byte);
                     match Pin::new(&mut file).poll_read(cx, &mut buffer) {
                         Poll::Pending => {
-                            this.state = State::Probing { file, out };
+                            this.state = State::Probing { file, out, at };
                             return Poll::Pending;
                         }
-                        Poll::Ready(Err(source)) => return fail(unreadable(source)),
+                        Poll::Ready(Err(source)) => return fail(at, unreadable(source)),
                         Poll::Ready(Ok(())) if !buffer.filled().is_empty() => {
-                            return fail(changed());
+                            return fail(at, resized());
                         }
                         Poll::Ready(Ok(())) => {
                             this.state = State::Idle;
@@ -273,6 +302,18 @@ impl fmt::Debug for BodyStream {
     }
 }
 
-fn changed() -> Error {
-    attachment("an attachment changed after the body was built, or is not the length it declares")
+/// The file is not the size it had when the body was built.
+fn resized() -> Error {
+    attachment("the file changed size after the body was built")
+}
+
+/// The file is the size it was measured at, but does not encode to the length recorded. When the
+/// caller declared that length, the file may be as it was and the length wrong, or it may have
+/// changed and kept its size: svir cannot tell, and says only what it knows.
+fn misencoded(declared: bool) -> Error {
+    if declared {
+        not_declared()
+    } else {
+        attachment("the file changed after the body was built")
+    }
 }

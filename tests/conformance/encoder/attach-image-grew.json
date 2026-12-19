@@ -3,5 +3,5 @@
   "request": {"model": "m", "messages": [{"role": "user", "parts": [{"image": "img"}]}]},
   "attachments": {"img": {"media_type": "image/png", "hex": "000102", "declared_size": 2}},
   "options": {"block_bytes": [3, 6]},
-  "expect": {"error": "attachment"}
+  "expect": {"error": "attachment", "part": [0, 0]}
 }

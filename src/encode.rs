@@ -7,9 +7,9 @@ use serde::Serialize;
 use crate::{
     Effort, Error, ErrorKind, Image, Request, Source, TextFile, ToolChoice,
     body::{
-        Body, Encoding, Segment, attachment,
+        At, Body, Encoding, Segment, attachment,
         escape::{escape_into, escaped_len},
-        not_utf8,
+        not_declared, not_utf8,
     },
 };
 
@@ -110,21 +110,54 @@ pub(crate) fn in_memory(
     match source {
         Source::Bytes(data) => measure_bytes(data, encoding, declared),
         _ => Err(attachment(
-            "a file attachment needs Encoder::encode_files (feature `client`)",
+            "a file path needs Encoder::encode_files (feature `client`)",
         )),
     }
+}
+
+/// An attachment of a request as the encoder measures it: where it is, its bytes, how they are
+/// written, and the escaped length a text file declares.
+#[cfg(feature = "client")]
+pub(crate) type Attachment<'a> = (At, &'a Source, Encoding, Option<u64>);
+
+/// The attachments of a request in the order given, which is the order the body uses them
+/// unless the wire API moves them.
+#[cfg(feature = "client")]
+pub(crate) fn attachments(request: &Request) -> impl Iterator<Item = Attachment<'_>> {
+    use crate::Part;
+
+    request
+        .messages
+        .iter()
+        .enumerate()
+        .flat_map(|(message, each)| {
+            each.parts
+                .iter()
+                .enumerate()
+                .filter_map(move |(part, piece)| {
+                    let at = At { message, part };
+                    match piece {
+                        Part::File(file) => {
+                            Some((at, &file.source, Encoding::JsonString, file.escaped_len))
+                        }
+                        Part::Image(image) => Some((at, &image.source, Encoding::Base64, None)),
+                        _ => None,
+                    }
+                })
+        })
 }
 
 /// Measures the attachments held as file paths, in the order the body uses them.
 #[cfg(feature = "client")]
 pub(crate) async fn measure_files<'a>(
-    attachments: impl Iterator<Item = (&'a Source, Encoding, Option<u64>)>,
+    attachments: impl Iterator<Item = Attachment<'a>>,
     block: usize,
 ) -> Result<std::collections::VecDeque<Measured>, Error> {
     let mut measured = std::collections::VecDeque::new();
-    for (source, encoding, declared) in attachments {
+    for (at, source, encoding, declared) in attachments {
         if let Source::Path(path) = source {
-            measured.push_back(files::measure(path, encoding, declared, block).await?);
+            let file = files::measure(path, encoding, declared, block).await;
+            measured.push_back(file.map_err(|error| at.mark(error))?);
         }
     }
 
@@ -140,7 +173,7 @@ pub(crate) fn measured_before(
         Source::Bytes(data) => measure_bytes(data, encoding, declared),
         _ => measured
             .pop_front()
-            .ok_or_else(|| attachment("an attachment was not measured")),
+            .ok_or_else(|| attachment("the file was not measured")),
     }
 }
 
@@ -168,21 +201,17 @@ fn measure_bytes(
     Ok(Measured { size, encoded })
 }
 
-fn not_declared() -> Error {
-    attachment("a text file is not the escaped length it declares")
-}
-
 /// How long the base64 of `size` bytes is, padding included.
 pub(crate) fn base64_len(size: u64) -> u64 {
     size.div_ceil(3) * 4
 }
 
 /// An image's media type, which the body needs: one without is `Attachment`.
-pub(crate) fn media_type(image: &Image) -> Result<&str, Error> {
+pub(crate) fn media_type(image: &Image, at: At) -> Result<&str, Error> {
     image
         .media_type
         .as_deref()
-        .ok_or_else(|| attachment("an image has no media type"))
+        .ok_or_else(|| at.mark(attachment("an image has no media type")))
 }
 
 /// What goes before a failed tool result's content where the API has no field for a failure
@@ -297,15 +326,16 @@ impl Segments {
         self.raw(b"\"");
     }
 
-    /// An attachment, encoded when the body is read.
+    /// An attachment, encoded when the body is read. `at` is where it is in the request.
     fn data(
         &mut self,
         source: &Source,
         encoding: Encoding,
         declared: Option<u64>,
+        at: At,
         measure: &mut Measure<'_>,
     ) -> Result<u64, Error> {
-        let measured = measure(source, encoding, declared)?;
+        let measured = measure(source, encoding, declared).map_err(|error| at.mark(error))?;
 
         self.flush();
         self.length += measured.encoded;
@@ -314,6 +344,8 @@ impl Segments {
             size: measured.size,
             encoded: measured.encoded,
             encoding,
+            at,
+            declared: declared.is_some(),
         });
 
         Ok(measured.encoded)
@@ -323,16 +355,22 @@ impl Segments {
     pub(crate) fn image(
         &mut self,
         source: &Source,
+        at: At,
         measure: &mut Measure<'_>,
     ) -> Result<(), Error> {
-        let encoded = self.data(source, Encoding::Base64, None, measure)?;
+        let encoded = self.data(source, Encoding::Base64, None, at, measure)?;
         self.images.push(encoded);
         Ok(())
     }
 
     /// A text file inside the JSON string being written: its content wrapped in `<file>` tags
     /// with its name, `"` in the name written as `&quot;` (P12).
-    pub(crate) fn file(&mut self, file: &TextFile, measure: &mut Measure<'_>) -> Result<(), Error> {
+    pub(crate) fn file(
+        &mut self,
+        file: &TextFile,
+        at: At,
+        measure: &mut Measure<'_>,
+    ) -> Result<(), Error> {
         let name = file.name.replace('"', "&quot;");
 
         self.escaped(format!("<file name=\"{name}\">\n").as_bytes());
@@ -340,6 +378,7 @@ impl Segments {
             &file.source,
             Encoding::JsonString,
             file.escaped_len,
+            at,
             measure,
         )?;
         self.escaped(b"\n</file>");
@@ -369,12 +408,12 @@ mod files {
 
     use tokio::{fs::File, io::AsyncReadExt};
 
-    use super::{Encoding, Measured, base64_len, not_declared};
+    use super::{Encoding, Measured, base64_len};
     use crate::{
         Error,
         body::{
             escape::{Utf8Check, escaped_len},
-            not_utf8, unreadable,
+            not_declared, not_utf8, unreadable,
         },
     };
 

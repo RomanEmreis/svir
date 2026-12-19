@@ -6,14 +6,12 @@ use serde_json::Value;
 use crate::{
     Effort, Error, Image, Message, Part, Reasoning, ReasoningSource, Request, ResponseFormat, Role,
     ToolCall, ToolResult,
-    body::Body,
+    body::{At, Body},
     encode::{
         self, Choice, Measure, Segments, Settings, in_memory, media_type, not_for_model,
         not_for_tool, not_for_user, unsupported,
     },
 };
-#[cfg(feature = "client")]
-use crate::{Source, body::Encoding};
 
 /// Encodes a [`Request`] as a Messages body.
 ///
@@ -91,7 +89,7 @@ impl Encoder {
         // A request the API cannot take fails before any file is read.
         let head = head(request)?;
         let mut measured =
-            encode::measure_files(attachments(request), self.settings.block()).await?;
+            encode::measure_files(encode::attachments(request), self.settings.block()).await?;
 
         self.build(request, &head, &mut encode::measured_before(&mut measured))
     }
@@ -109,9 +107,9 @@ impl Encoder {
         out.raw(br#","messages":["#);
 
         let mut turns = Turns::default();
-        for message in &request.messages {
+        for (index, message) in request.messages.iter().enumerate() {
             match message.role {
-                Role::User => user(message, &mut turns, &mut out, measure)?,
+                Role::User => user(index, message, &mut turns, &mut out, measure)?,
                 Role::Assistant => assistant(message, &mut turns, &mut out)?,
                 Role::Tool => tool(message, &mut turns, &mut out)?,
             }
@@ -194,21 +192,6 @@ fn effort(level: Effort) -> &'static str {
     }
 }
 
-/// The attachments of a request, in the order the body uses them, with the escaped length a
-/// text file declares.
-#[cfg(feature = "client")]
-fn attachments(request: &Request) -> impl Iterator<Item = (&Source, Encoding, Option<u64>)> {
-    request
-        .messages
-        .iter()
-        .flat_map(|message| &message.parts)
-        .filter_map(|part| match part {
-            Part::File(file) => Some((&file.source, Encoding::JsonString, file.escaped_len)),
-            Part::Image(image) => Some((&image.source, Encoding::Base64, None)),
-            _ => None,
-        })
-}
-
 /// The wire messages as they are written: messages of one wire role in a row are one message,
 /// opened at its first block, so a message that writes no block leaves nothing behind.
 #[derive(Default)]
@@ -255,15 +238,20 @@ impl Turns {
 const USER: &str = "user";
 const ASSISTANT: &str = "assistant";
 
-/// A user message: its parts as blocks, in order.
+/// A user message, the one at `index`: its parts as blocks, in order.
 fn user(
+    index: usize,
     message: &Message,
     turns: &mut Turns,
     out: &mut Segments,
     measure: &mut Measure<'_>,
 ) -> Result<(), Error> {
-    for part in &message.parts {
-        match part {
+    for (part, piece) in message.parts.iter().enumerate() {
+        let at = At {
+            message: index,
+            part,
+        };
+        match piece {
             // The API takes no empty text block.
             Part::Text(text) if text.is_empty() => {}
             Part::Text(text) => {
@@ -273,12 +261,12 @@ fn user(
             Part::File(file) => {
                 turns.block(USER, out);
                 out.raw(br#"{"type":"text","text":""#);
-                out.file(file, measure)?;
+                out.file(file, at, measure)?;
                 out.raw(br#""}"#);
             }
             Part::Image(image) => {
                 turns.block(USER, out);
-                image_block(image, out, measure)?;
+                image_block(image, at, out, measure)?;
             }
             _ => return Err(not_for_user()),
         }
@@ -341,13 +329,18 @@ fn text_block(text: &str, out: &mut Segments) {
     out.raw(b"}");
 }
 
-fn image_block(image: &Image, out: &mut Segments, measure: &mut Measure<'_>) -> Result<(), Error> {
-    let media_type = media_type(image)?;
+fn image_block(
+    image: &Image,
+    at: At,
+    out: &mut Segments,
+    measure: &mut Measure<'_>,
+) -> Result<(), Error> {
+    let media_type = media_type(image, at)?;
 
     out.raw(br#"{"type":"image","source":{"type":"base64","media_type":"#);
     out.string(media_type);
     out.raw(br#","data":""#);
-    out.image(&image.source, measure)?;
+    out.image(&image.source, at, measure)?;
     out.raw(br#""}}"#);
 
     Ok(())

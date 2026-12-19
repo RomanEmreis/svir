@@ -1,0 +1,18 @@
+{
+  "description": "An attachment that changes while the body streams is named by its place in the request, not by where the body puts it: the file goes before the image in the body.",
+  "request": {
+    "model": "m",
+    "messages": [
+      {"role": "user", "parts": [{"text": "Look:"}, {"image": "pixel"}]},
+      {"role": "assistant", "parts": [{"text": "A pixel."}]},
+      {"role": "user", "parts": [{"image": "img"}, {"file": "notes"}]}
+    ]
+  },
+  "attachments": {
+    "pixel": {"media_type": "image/png", "hex": "89504e470d0a1a0a"},
+    "img": {"media_type": "image/png", "hex": "000102", "declared_size": 2},
+    "notes": {"name": "notes.txt", "text": "hello"}
+  },
+  "options": {"block_bytes": [3, 6]},
+  "expect": {"error": "attachment", "part": [2, 0]}
+}

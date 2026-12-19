@@ -1,0 +1,56 @@
+{
+  "description": "An attachment that fails is named by its place in the request: its message, then its part. Here a text file that is not UTF-8, after an image, in a later message.",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Look:"
+          },
+          {
+            "image": "pixel"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "text": "A pixel."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "image": "pixel"
+          },
+          {
+            "file": "notes"
+          }
+        ]
+      }
+    ]
+  },
+  "attachments": {
+    "pixel": {
+      "media_type": "image/png",
+      "hex": "89504e470d0a1a0a"
+    },
+    "notes": {
+      "name": "notes.txt",
+      "hex": "61ff62"
+    }
+  },
+  "expect": {
+    "error": "attachment",
+    "part": [
+      2,
+      1
+    ]
+  }
+}

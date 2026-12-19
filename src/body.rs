@@ -23,6 +23,23 @@ pub(crate) enum Encoding {
     JsonString,
 }
 
+/// Where an attachment is in the request, which every error about it names
+/// ([`Error::part`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct At {
+    /// The index of its message in `request.messages`.
+    pub(crate) message: usize,
+    /// The index of the part in that message's `parts`.
+    pub(crate) part: usize,
+}
+
+impl At {
+    /// `error`, naming this attachment.
+    pub(crate) fn mark(self, error: Error) -> Error {
+        error.with_part(self.message, self.part)
+    }
+}
+
 /// A piece of the body: bytes that are JSON already, or an attachment encoded as it is sent.
 /// The recorded size and length are checked only when a file is read, with `client`.
 #[derive(Debug, Clone)]
@@ -36,6 +53,10 @@ pub(crate) enum Segment {
         /// What it encodes to.
         encoded: u64,
         encoding: Encoding,
+        at: At,
+        /// Whether `encoded` is the length the caller declared, not one svir measured: a file
+        /// that does not encode to it may be as it was, and the length wrong.
+        declared: bool,
     },
 }
 
@@ -83,10 +104,10 @@ impl Body {
                     encoding,
                     ..
                 } => encode(&data, encoding, &mut out),
-                Segment::Data { .. } => {
-                    return Err(attachment(
-                        "a file attachment is read while the body streams",
-                    ));
+                Segment::Data { at, .. } => {
+                    return Err(at.mark(attachment(
+                        "a file path is read only while the body streams",
+                    )));
                 }
             }
         }
@@ -119,7 +140,12 @@ pub(crate) fn not_utf8() -> Error {
     attachment("a text file is not UTF-8")
 }
 
+/// A text file whose escaped length, as the caller declared it, is not the one it has.
+pub(crate) fn not_declared() -> Error {
+    attachment("a text file is not the escaped length it declares")
+}
+
 #[cfg(feature = "client")]
 pub(crate) fn unreadable(source: std::io::Error) -> Error {
-    attachment("an attachment could not be read").with_source(source)
+    attachment("the file could not be read").with_source(source)
 }
