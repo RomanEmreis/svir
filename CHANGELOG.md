@@ -38,6 +38,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   there is none, and capped at 30 seconds like the seconds (D62). A date
   already past is a delay of zero. Such a value used to be ignored, and the
   `Retry` layer fell back to its own backoff.
+* **`error.part()`**: which attachment an `ErrorKind::Attachment` is about,
+  as `(message, part)`, the index of its message in `request.messages` and
+  of the part in that message's `parts`. svir sets it on every attachment
+  error, so an application that sends several files, or sends the files of
+  earlier turns again, can tell which one failed and name it to the person
+  itself. `Debug` shows it, `Display` does not, and `Error::with_part` sets
+  it (D63).
+
+### Changed
+
+* **`Attachment` errors say what went wrong once.** `Display` is
+  `an attachment could not be sent`, then the case: for example
+  `the file could not be read`, `a text file is not UTF-8`, or
+  `an image has no media type`. While the body streams, a file that changed
+  size, a file whose declared escaped length is not its own, and a file that
+  changed but kept its size are told apart; the three shared one detail.
+  Text that matched the old messages needs the new ones, or `kind()` and
+  `part()` instead. A caller that put its own "could not send" before
+  `Display` can show `detail()` (D63).
 
 ### Security
 

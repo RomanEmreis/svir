@@ -7,14 +7,14 @@ use super::wire::FUNCTION_TYPE;
 use crate::{
     Error, Image, Message, Part, ReasoningSource, Request, ResponseFormat, Role, TextFile,
     ToolCall,
-    body::Body,
+    body::{At, Body},
     encode::{
         self, Choice, FAILED_RESULT, Measure, Segments, Settings, effort_name, in_memory,
         media_type, not_for_model, not_for_tool, not_for_user,
     },
 };
 #[cfg(feature = "client")]
-use crate::{Source, body::Encoding};
+use crate::{body::Encoding, encode::Attachment};
 
 /// Encodes a [`Request`] as a Chat Completions body.
 ///
@@ -178,11 +178,11 @@ impl Encoder {
             out.raw(b"}");
         }
 
-        for message in &request.messages {
+        for (index, message) in request.messages.iter().enumerate() {
             match message.role {
                 Role::User => {
                     separate(&mut out);
-                    user(message, &mut out, measure)?;
+                    user(index, message, &mut out, measure)?;
                 }
                 Role::Assistant => {
                     separate(&mut out);
@@ -213,38 +213,57 @@ impl Encoder {
     }
 }
 
-/// The attachments of a request, in the order the body uses them, with the escaped length a
-/// text file declares.
+/// The attachments of a request in the order the body uses them: in each message, the files,
+/// then the images.
 #[cfg(feature = "client")]
-fn attachments(request: &Request) -> impl Iterator<Item = (&Source, Encoding, Option<u64>)> {
-    fn of(
-        message: &Message,
-        images: bool,
-    ) -> impl Iterator<Item = (&Source, Encoding, Option<u64>)> {
-        message.parts.iter().filter_map(move |part| match part {
-            Part::File(file) if !images => {
-                Some((&file.source, Encoding::JsonString, file.escaped_len))
-            }
-            Part::Image(image) if images => Some((&image.source, Encoding::Base64, None)),
-            _ => None,
-        })
+fn attachments(request: &Request) -> impl Iterator<Item = Attachment<'_>> {
+    fn of(index: usize, message: &Message, images: bool) -> impl Iterator<Item = Attachment<'_>> {
+        message
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(move |(part, piece)| {
+                let at = At {
+                    message: index,
+                    part,
+                };
+                match piece {
+                    Part::File(file) if !images => {
+                        Some((at, &file.source, Encoding::JsonString, file.escaped_len))
+                    }
+                    Part::Image(image) if images => {
+                        Some((at, &image.source, Encoding::Base64, None))
+                    }
+                    _ => None,
+                }
+            })
     }
 
     request
         .messages
         .iter()
-        .flat_map(|message| of(message, false).chain(of(message, true)))
+        .enumerate()
+        .flat_map(|(index, message)| of(index, message, false).chain(of(index, message, true)))
 }
 
-/// A user message: text and files as one text, then images.
-fn user(message: &Message, out: &mut Segments, measure: &mut Measure<'_>) -> Result<(), Error> {
+/// A user message, the one at `index`: text and files as one text, then images.
+fn user(
+    index: usize,
+    message: &Message,
+    out: &mut Segments,
+    measure: &mut Measure<'_>,
+) -> Result<(), Error> {
     let mut texts: Vec<Text<'_>> = Vec::new();
-    let mut images: Vec<&Image> = Vec::new();
-    for part in &message.parts {
-        match part {
+    let mut images: Vec<(At, &Image)> = Vec::new();
+    for (part, piece) in message.parts.iter().enumerate() {
+        let at = At {
+            message: index,
+            part,
+        };
+        match piece {
             Part::Text(text) => texts.push(Text::Plain(text)),
-            Part::File(file) => texts.push(Text::File(file)),
-            Part::Image(image) => images.push(image),
+            Part::File(file) => texts.push(Text::File(file, at)),
+            Part::Image(image) => images.push((at, image)),
             _ => return Err(not_for_user()),
         }
     }
@@ -260,15 +279,15 @@ fn user(message: &Message, out: &mut Segments, measure: &mut Measure<'_>) -> Res
             content_string(&texts, out, measure)?;
             out.raw(b"}");
         }
-        for (i, image) in images.iter().enumerate() {
+        for (i, &(at, image)) in images.iter().enumerate() {
             if i > 0 || !texts.is_empty() {
                 out.raw(b",");
             }
-            let media_type = media_type(image)?;
+            let media_type = media_type(image, at)?;
             out.raw(br#"{"type":"image_url","image_url":{"url":"data:"#);
             out.escaped(media_type.as_bytes());
             out.raw(b";base64,");
-            out.image(&image.source, measure)?;
+            out.image(&image.source, at, measure)?;
             out.raw(br#""}}"#);
         }
         out.raw(b"]");
@@ -281,7 +300,7 @@ fn user(message: &Message, out: &mut Segments, measure: &mut Measure<'_>) -> Res
 
 enum Text<'a> {
     Plain(&'a str),
-    File(&'a TextFile),
+    File(&'a TextFile, At),
 }
 
 /// Text and files as one JSON string, in the order given, separated by a blank line.
@@ -298,7 +317,7 @@ fn content_string(
 
         match text {
             Text::Plain(text) => out.escaped(text.as_bytes()),
-            Text::File(file) => out.file(file, measure)?,
+            Text::File(file, at) => out.file(file, *at, measure)?,
         }
     }
 
@@ -555,19 +574,18 @@ mod tests {
         );
 
         let no_type = Request::new("m").message(Message::user("").with(Image::path("a.bin")));
-        assert_eq!(
-            Encoder::new().encode(&no_type).unwrap_err().kind(),
-            ErrorKind::Attachment
-        );
+        let error = Encoder::new().encode(&no_type).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Attachment);
+        assert_eq!(error.detail(), Some("an image has no media type"));
+        assert_eq!(error.part(), Some((0, 0)));
     }
 
     #[test]
     fn a_file_path_needs_the_measuring_encoder() {
         let request = Request::new("m").message(Message::user("").with(Image::path("a.png")));
-        assert_eq!(
-            Encoder::new().encode(&request).unwrap_err().kind(),
-            ErrorKind::Attachment
-        );
+        let error = Encoder::new().encode(&request).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Attachment);
+        assert_eq!(error.part(), Some((0, 0)));
     }
 
     #[cfg(feature = "client")]

@@ -6,14 +6,12 @@ use serde_json::Value;
 use crate::{
     Error, Image, Message, Part, Reasoning, ReasoningSource, Request, ResponseFormat, Role,
     ToolCall, ToolResult,
-    body::Body,
+    body::{At, Body},
     encode::{
         self, Choice, FAILED_RESULT, Measure, Segments, Settings, effort_name, in_memory,
         media_type, not_for_model, not_for_tool, not_for_user,
     },
 };
-#[cfg(feature = "client")]
-use crate::{Source, body::Encoding};
 
 /// Encodes a [`Request`] as a Responses body.
 ///
@@ -91,7 +89,7 @@ impl Encoder {
         // A request the API cannot take fails before any file is read.
         let head = head(request)?;
         let mut measured =
-            encode::measure_files(attachments(request), self.settings.block()).await?;
+            encode::measure_files(encode::attachments(request), self.settings.block()).await?;
 
         self.build(request, &head, &mut encode::measured_before(&mut measured))
     }
@@ -109,9 +107,9 @@ impl Encoder {
         out.raw(br#","input":["#);
 
         let mut items = Items::default();
-        for message in &request.messages {
+        for (index, message) in request.messages.iter().enumerate() {
             match message.role {
-                Role::User => user(message, &mut items, &mut out, measure)?,
+                Role::User => user(index, message, &mut items, &mut out, measure)?,
                 Role::Assistant => assistant(message, &mut items, &mut out)?,
                 Role::Tool => tool(message, &mut items, &mut out)?,
             }
@@ -172,21 +170,6 @@ fn head(request: &Request) -> Result<Head<'_>, Error> {
 /// The type of a function tool and of a choice of one.
 const FUNCTION: &str = "function";
 
-/// The attachments of a request, in the order the body uses them, with the escaped length a
-/// text file declares.
-#[cfg(feature = "client")]
-fn attachments(request: &Request) -> impl Iterator<Item = (&Source, Encoding, Option<u64>)> {
-    request
-        .messages
-        .iter()
-        .flat_map(|message| &message.parts)
-        .filter_map(|part| match part {
-            Part::File(file) => Some((&file.source, Encoding::JsonString, file.escaped_len)),
-            Part::Image(image) => Some((&image.source, Encoding::Base64, None)),
-            _ => None,
-        })
-}
-
 /// The items of `input` as they are written, each after a comma but the first.
 #[derive(Default)]
 struct Items {
@@ -202,9 +185,10 @@ impl Items {
     }
 }
 
-/// A user message: one item whose content is its parts, in order. Empty text is left out, and a
-/// message that leaves nothing writes no item.
+/// A user message, the one at `index`: one item whose content is its parts, in order. Empty
+/// text is left out, and a message that leaves nothing writes no item.
 fn user(
+    index: usize,
     message: &Message,
     items: &mut Items,
     out: &mut Segments,
@@ -226,15 +210,19 @@ fn user(
     out.raw(br#"{"type":"message","role":"user","content":["#);
 
     let mut first = true;
-    for part in &message.parts {
-        if matches!(part, Part::Text(text) if text.is_empty()) {
+    for (part, piece) in message.parts.iter().enumerate() {
+        if matches!(piece, Part::Text(text) if text.is_empty()) {
             continue;
         }
         if !std::mem::take(&mut first) {
             out.raw(b",");
         }
 
-        match part {
+        let at = At {
+            message: index,
+            part,
+        };
+        match piece {
             Part::Text(text) => {
                 out.raw(br#"{"type":"input_text","text":"#);
                 out.string(text);
@@ -242,10 +230,10 @@ fn user(
             }
             Part::File(file) => {
                 out.raw(br#"{"type":"input_text","text":""#);
-                out.file(file, measure)?;
+                out.file(file, at, measure)?;
                 out.raw(br#""}"#);
             }
-            Part::Image(image) => image_part(image, out, measure)?,
+            Part::Image(image) => image_part(image, at, out, measure)?,
             // Every other part was refused above.
             _ => {}
         }
@@ -294,13 +282,18 @@ fn tool(message: &Message, items: &mut Items, out: &mut Segments) -> Result<(), 
     Ok(())
 }
 
-fn image_part(image: &Image, out: &mut Segments, measure: &mut Measure<'_>) -> Result<(), Error> {
-    let media_type = media_type(image)?;
+fn image_part(
+    image: &Image,
+    at: At,
+    out: &mut Segments,
+    measure: &mut Measure<'_>,
+) -> Result<(), Error> {
+    let media_type = media_type(image, at)?;
 
     out.raw(br#"{"type":"input_image","image_url":"data:"#);
     out.escaped(media_type.as_bytes());
     out.raw(b";base64,");
-    out.image(&image.source, measure)?;
+    out.image(&image.source, at, measure)?;
     out.raw(br#""}"#);
 
     Ok(())

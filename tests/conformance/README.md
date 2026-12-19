@@ -10,13 +10,13 @@ on an open decision lists it in `open`.
 | Directory | Covers | Status |
 | --- | --- | --- |
 | `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 87 cases, run by `tests/conformance_decoder.rs` |
-| `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 45 cases, run by `tests/conformance_encoder.rs` |
+| `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 47 cases, run by `tests/conformance_encoder.rs` |
 | `transport/` | Authentication, extra headers, status mapping, timeouts, cancellation, base URLs, model listing, compatibility learning | 59 cases, run by `tests/conformance_transport.rs` |
 | `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
-| `responses/encoder/` | Responses request bodies: items in order, reasoning items sent back, tool results, effort, tool choice and response format, admission | 29 cases, run by `tests/conformance_encoder.rs` |
+| `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 31 cases, run by `tests/conformance_encoder.rs` |
 | `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the model listing | 7 cases, run by `tests/conformance_transport.rs` |
 | `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
-| `anthropic/encoder/` | Messages request bodies: blocks in order, thinking sent back, tool results, effort, tool choice and response format, admission | 30 cases, run by `tests/conformance_encoder.rs` |
+| `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, admission | 32 cases, run by `tests/conformance_encoder.rs` |
 | `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping, errors inside the stream, the paged model listing | 10 cases, run by `tests/conformance_transport.rs` |
 
 The directories without a prefix are OpenAI-compatible Chat Completions; `responses/` holds the
@@ -186,7 +186,7 @@ Parts:
 | `attachments` | `key -> attachment`: `media_type` (images) or `name` (files), content as `hex` or `text`, and optionally `declared_size` and, for a file, `escaped_len`: its length once escaped into a JSON string, as the caller declares it. |
 | `options` | `lean`: leave out the optional fields. `send_reasoning`: send reasoning back. `block_bytes`: block sizes to read attachments in (multiples of 3). `context_tokens`: check admission. `image_tokens`: the most one image counts for in admission (default 16384). |
 | `open` | As for decoder cases. |
-| `expect` | `{"body": <JSON>}`, `{"error": "attachment", "context_overflow", or "unsupported"}`, or `{"open": id}`. |
+| `expect` | `{"body": <JSON>}`, `{"error": "attachment", "context_overflow", or "unsupported"}`, or `{"open": id}`. An `attachment` error has `"part": [message, part]`: which attachment failed. |
 
 Running a case:
 
@@ -200,7 +200,10 @@ Running a case:
    and equal the expected value (object key order does not matter); producing the body again
    gives identical bytes.
 4. For `attachment`: building the body fails, or its stream fails instead of completing with
-   bytes that disagree with the declared length or are not UTF-8 where text is required.
+   bytes that disagree with the declared length or are not UTF-8 where text is required. The
+   error names the attachment by `part`: the index of its message among the request's messages,
+   a `system` entry not counted, and its index among that message's parts, both from 0. It is
+   the attachment's place in the request, whatever order the body writes attachments in.
 5. For `unsupported`: building the body fails, before any byte is sent. The request asks for
    something the body cannot carry, such as a call of a tool it does not offer.
 6. With `context_tokens`: the request is admitted exactly when `max_tokens` is above 0 and the

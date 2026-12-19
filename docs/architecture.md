@@ -136,6 +136,7 @@ So the total length is exact before streaming starts, and the request is sent wi
 measured at, no longer encodes to the measured or declared length, or is a text file that is not
 UTF-8 fails the stream with `Attachment` (P13) instead of sending a body that disagrees with its
 `Content-Length`. When the recorded size is used up, one more read confirms the file ends there.
+The error says which of these it was, and which attachment, by its place in the request (D63).
 
 Files are read in blocks whose size is a multiple of 3, so base64 blocks concatenate without
 inner padding. JSON escaping is byte-wise: only ASCII bytes ever need escaping, and every byte of
@@ -422,7 +423,7 @@ Every failure is a typed kind with a `retryable` flag and an optional retry dela
 | `Server` | no | The server reported a failure inside the stream (D29) |
 | `Unsupported` | no | A feature the adapter cannot represent; a success that is not `text/event-stream`; any other status, redirects included |
 | `ResponseLimit` | no | A byte, event, or tool-call limit was reached |
-| `Attachment` | no | An attachment could not be read or changed size since it was recorded (P13) |
+| `Attachment` | no | An attachment could not be sent: its file could not be read or changed after the body was built, a text file is not UTF-8 or not the escaped length it declares, or an image has no media type (P13). `part()` says which attachment (D63) |
 | `Config` | no | The client configuration is invalid: the URL (P4) or the source of the API key (D17) |
 
 `Retry-After` is honored, in seconds or as an HTTP date counted from the response's `Date`
@@ -431,7 +432,8 @@ opt-in `Retry` layer's (D16). Error values never contain credentials,
 request URLs, or headers. The server's own message is available through
 `error.server_message()`, cut to 4 KiB, and kept out of `Debug` and `Display` (D19). Everything
 else a caller or a layer needs is on the error: `kind()`, `is_retryable()`, `retry_after()`,
-`status()` for a response that was not a success (D33), `detail()`, and the chained `source()`.
+`status()` for a response that was not a success (D33), `detail()`, `part()` for an attachment,
+its message and part in the request (D63), and the chained `source()`.
 
 ## 5. API and composition
 

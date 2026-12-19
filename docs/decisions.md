@@ -1023,6 +1023,30 @@ svir reads both, and caps either delay at 30 seconds.
 - svir parses the date itself: the form is fixed, and one header does not justify a date
   library.
 
+### D63. An attachment error says which case, and which attachment
+
+`Attachment` covers every way an attachment can fail to go out (P13), so its description says
+only what is true of all of them: "an attachment could not be sent". The detail says which case
+it was, and `error.part()` which attachment.
+
+- `error.part()` is `(message, part)`: the index of the message in `request.messages` and of the
+  part in that message's `parts`, both from 0. It is the part's place in the request, not in the
+  body, where Chat Completions writes a message's files before its images (P12). svir sets it on
+  every `Attachment` error it raises, whether building the body found it or the body stream.
+  An application can then find the attachment and name it to the person itself. Which one
+  failed matters even with one file per message: a chat backend sends the attachments of earlier
+  turns again with every request.
+- `Display` stays the kind's description and the detail; `Debug` shows the part as well.
+  `Error::with_part` sets it, like the other builders.
+- The error carries neither the file's path nor a text file's name. A path may be private; a
+  name is text from the person, which `Display` would carry into a log; and an image has none.
+- The body stream tells apart what it can. A file that is no longer the size it had when the
+  body was built changed. A file of that size that does not encode to the escaped length the
+  caller declared (D39) is reported as not being that length, and only that: the length may be
+  wrong, or the file may have changed and kept its size, and svir cannot tell which. A file of
+  that size that does not encode to the length svir measured changed. The first difference
+  found is the one reported.
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is
@@ -1120,7 +1144,8 @@ not sent either (D40). D21 is the one exception.
 
 An attachment that cannot be read, no longer has its recorded size, does not encode to its
 recorded or declared length, or is a text file that is not UTF-8, fails the body stream with
-`Attachment`, which is not retryable. It is a local failure, not something the server did.
+`Attachment`, which is not retryable. It is a local failure, not something the server did. The
+detail says which of these it was, and `error.part()` which attachment (D63).
 
 ### P14. Admission
 

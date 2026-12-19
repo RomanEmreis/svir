@@ -12,7 +12,7 @@ use std::path::Path;
 
 use common::Attachments;
 use futures_util::StreamExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use svir::body::Body;
 use svir::{Error, ErrorKind, Request, anthropic, openai};
 
@@ -131,17 +131,24 @@ fn write(case: &Value, dir: &Path, change: bool) {
     }
 }
 
-async fn collect(body: Body) -> Result<Vec<u8>, ErrorKind> {
+/// What a case checks of an error: its kind, and the part it names.
+type Failure = (ErrorKind, Option<(usize, usize)>);
+
+fn failure(error: Error) -> Failure {
+    (error.kind(), error.part())
+}
+
+async fn collect(body: Body) -> Result<Vec<u8>, Failure> {
     let mut stream = std::pin::pin!(body.into_stream());
     let mut out = Vec::new();
     while let Some(block) = stream.next().await {
-        out.extend_from_slice(&block.map_err(|error| error.kind())?);
+        out.extend_from_slice(&block.map_err(failure)?);
     }
     Ok(out)
 }
 
 /// Differences between the expectation and what encoding produced, empty when they agree.
-fn compare(expect: &Value, got: &Result<(u64, Vec<u8>), ErrorKind>) -> Vec<String> {
+fn compare(expect: &Value, got: &Result<(u64, Vec<u8>), Failure>) -> Vec<String> {
     let mut diffs = Vec::new();
     match (expect.get("body"), got) {
         (Some(want), Ok((length, bytes))) => {
@@ -154,11 +161,15 @@ fn compare(expect: &Value, got: &Result<(u64, Vec<u8>), ErrorKind>) -> Vec<Strin
                 Err(error) => diffs.push(format!("not JSON: {error}")),
             }
         }
-        (Some(_), Err(kind)) => diffs.push(format!("error {kind:?}, expected a body")),
+        (Some(_), Err((kind, _))) => diffs.push(format!("error {kind:?}, expected a body")),
         (None, Ok(_)) => diffs.push(format!("a body, expected error {}", expect["error"])),
-        (None, Err(kind)) => {
+        (None, Err((kind, part))) => {
             if serde_json::to_value(kind).unwrap() != expect["error"] {
                 diffs.push(format!("error {kind:?} != {}", expect["error"]));
+            }
+            let part = part.map(|(message, part)| json!([message, part]));
+            if part.as_ref() != expect.get("part") {
+                diffs.push(format!("part {part:?} != {:?}", expect.get("part")));
             }
         }
     }
@@ -238,7 +249,7 @@ async fn conformance<E: Encode>(directory: &str, least: usize) {
                     }
                     first.map(|bytes| (length, bytes))
                 }
-                Err(error) => Err(error.kind()),
+                Err(error) => Err(failure(error)),
             };
             report(&label, compare(expect, &got));
         }
@@ -255,9 +266,9 @@ async fn conformance<E: Encode>(directory: &str, least: usize) {
                     let length = body.len();
                     body.into_bytes()
                         .map(|bytes| (length, bytes.to_vec()))
-                        .map_err(|e| e.kind())
+                        .map_err(failure)
                 }
-                Err(error) => Err(error.kind()),
+                Err(error) => Err(failure(error)),
             };
             report("memory", compare(expect, &got));
         }

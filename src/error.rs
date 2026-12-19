@@ -42,7 +42,9 @@ pub enum ErrorKind {
     Unsupported,
     /// The response exceeded a configured limit.
     ResponseLimit,
-    /// An attachment could not be read, or changed size since it was recorded.
+    /// An attachment could not be sent: its file could not be read or changed after the body
+    /// was built, a text file is not UTF-8 or not the escaped length it declares, or an image
+    /// has no media type. The detail says which, and [`Error::part`] which attachment.
     Attachment,
     /// The client configuration is invalid: the URL, or the source of the API key.
     Config,
@@ -70,7 +72,7 @@ impl ErrorKind {
             Self::Server => "the model server failed while answering",
             Self::Unsupported => "the request or the response uses something svir cannot represent",
             Self::ResponseLimit => "the response exceeded a configured limit",
-            Self::Attachment => "an attachment could not be read, or changed since it was recorded",
+            Self::Attachment => "an attachment could not be sent",
             Self::Config => "the client configuration is invalid",
         }
     }
@@ -91,6 +93,8 @@ pub struct Error {
     source: Option<Box<dyn StdError + Send + Sync>>,
     /// The request never reached the server.
     unsent: bool,
+    /// The message and the part of the request the failure is about.
+    part: Option<(usize, usize)>,
 }
 
 impl Error {
@@ -104,6 +108,7 @@ impl Error {
             server_message: None,
             source: None,
             unsent: false,
+            part: None,
         }
     }
 
@@ -155,6 +160,13 @@ impl Error {
         self
     }
 
+    /// Adds which part of the request the failure is about: the index of its message in
+    /// `request.messages`, and of the part in that message's `parts`.
+    pub fn with_part(mut self, message: usize, part: usize) -> Self {
+        self.part = Some((message, part));
+        self
+    }
+
     /// What went wrong.
     pub fn kind(&self) -> ErrorKind {
         self.kind
@@ -195,6 +207,17 @@ impl Error {
     pub fn detail(&self) -> Option<&str> {
         self.detail.as_deref()
     }
+
+    /// Which part of the request the failure is about, as `(message, part)`: the index of the
+    /// message in `request.messages`, and of the part in that message's `parts`, both from 0.
+    ///
+    /// svir sets it on every [`ErrorKind::Attachment`] it raises, so that with several files,
+    /// in the last message or earlier in the conversation, the application can tell which one
+    /// failed and name it to the person itself. It is the part's place in the request, whatever
+    /// order the body writes attachments in. The system prompt is not a message.
+    pub fn part(&self) -> Option<(usize, usize)> {
+        self.part
+    }
 }
 
 impl From<ErrorKind> for Error {
@@ -234,6 +257,9 @@ impl fmt::Debug for Error {
         }
         if self.unsent {
             out.field("unsent", &true);
+        }
+        if let Some(part) = &self.part {
+            out.field("part", part);
         }
         if let Some(source) = &self.source {
             out.field("source", source);
@@ -318,6 +344,21 @@ mod tests {
         assert_eq!(error.status(), Some(401));
         assert!(format!("{error:?}").contains("status: 401"));
         assert_eq!(Error::new(ErrorKind::Timeout).status(), None);
+    }
+
+    #[test]
+    fn the_part_is_kept_and_shown_in_debug_only() {
+        let error = Error::new(ErrorKind::Attachment)
+            .with_detail("a text file is not UTF-8")
+            .with_part(3, 1);
+
+        assert_eq!(error.part(), Some((3, 1)));
+        assert_eq!(
+            error.to_string(),
+            "an attachment could not be sent: a text file is not UTF-8"
+        );
+        assert!(format!("{error:?}").contains("part: (3, 1)"));
+        assert_eq!(Error::new(ErrorKind::Attachment).part(), None);
     }
 
     #[test]
