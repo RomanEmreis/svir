@@ -74,6 +74,10 @@ pub struct MockServer {
 impl MockServer {
     /// Starts a server on a free port of `127.0.0.1` that plays `replies`, one per request, in
     /// order.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no port can be bound on loopback.
     pub async fn start(replies: impl IntoIterator<Item = Reply>) -> io::Result<Self> {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
         let url = format!("http://{}", listener.local_addr()?);
@@ -97,28 +101,29 @@ impl MockServer {
         })
     }
 
-    /// Adds `reply` at the end of the script: for a reply that names the server's own URL.
+    /// Adds `reply` at the end of the script: for a reply that names the server's own URL, or a
+    /// test that decides the next reply as it goes.
     pub fn push(&self, reply: Reply) {
         lock(&self.replies).push_back(reply);
     }
 
-    /// The server's origin, such as `http://127.0.0.1:52811`: the base URL for a client.
+    /// Returns the server's origin, such as `http://127.0.0.1:52811`: the base URL for a client.
     pub fn url(&self) -> &str {
         &self.url
     }
 
-    /// How many replies of the script are still to be played.
+    /// Returns how many replies of the script are still to be played.
     pub fn remaining(&self) -> usize {
         lock(&self.replies).len()
     }
 
-    /// The requests received so far, in order. A refused connection was never read.
+    /// Returns the requests received so far, in order. A refused connection was never read.
     pub fn requests(&self) -> Vec<Received> {
         self.shared.requests()
     }
 
-    /// How many responses the client closed before they were over: a stalled response, or one
-    /// that never got its headers, always is.
+    /// Returns how many responses the client closed before they were over: a stalled response,
+    /// or one that never got its headers, always is.
     pub fn closed(&self) -> usize {
         self.shared.closed()
     }

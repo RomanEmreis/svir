@@ -52,7 +52,16 @@ pub trait Backend: Send + Sync + 'static {
     /// The response body: its bytes as they arrive. Dropping it must close the exchange.
     type Body: Stream<Item = Result<Bytes, Error>> + Send + Unpin + 'static;
 
-    /// Sends `request` and resolves once the response headers have arrived.
+    /// Sends `request` and resolves once the response headers have arrived, whatever the
+    /// status: svir maps a status that is not a success itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ErrorKind::Transport`](crate::ErrorKind::Transport) for a request that
+    /// could not be sent or a response that could not be read, marked with
+    /// [`Error::with_unsent`] when the request never reached the server, and with
+    /// [`ErrorKind::Timeout`](crate::ErrorKind::Timeout) for a timeout of the backend's own. A
+    /// failure of the request body, such as an attachment that changed, is returned as it is.
     fn send(
         &self,
         request: HttpRequest,
@@ -135,7 +144,19 @@ pub struct HttpResponse<B> {
 }
 
 impl<B> HttpResponse<B> {
-    /// A response.
+    /// Creates a response with this status, these headers, their names lowercase, and this
+    /// body: what a [`Backend`] returns once the headers have arrived.
+    ///
+    /// ```
+    /// use svir::http::{BoxBody, HttpResponse};
+    ///
+    /// # fn wrap(body: BoxBody) -> HttpResponse<BoxBody> {
+    /// let headers = vec![("content-type".to_owned(), "text/event-stream".to_owned())];
+    /// let response = HttpResponse::new(200, headers, body);
+    /// assert_eq!(response.header("content-type"), Some("text/event-stream"));
+    /// # response
+    /// # }
+    /// ```
     pub fn new(status: u16, headers: Vec<(String, String)>, body: B) -> Self {
         Self {
             status,
@@ -144,7 +165,8 @@ impl<B> HttpResponse<B> {
         }
     }
 
-    /// The first value of header `name`, which must be lowercase.
+    /// Returns the first value of header `name`, which must be lowercase, if the response has
+    /// it.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()

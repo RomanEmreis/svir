@@ -51,7 +51,8 @@ impl Default for Encoder {
 }
 
 impl Encoder {
-    /// An encoder that sends what the request sets and nothing else.
+    /// Creates an encoder that sends what the request sets and nothing else: no usage asked
+    /// for, no context size, the default block size.
     pub fn new() -> Self {
         Self {
             lean: false,
@@ -61,22 +62,54 @@ impl Encoder {
     }
 
     /// Leaves out the optional fields, `reasoning_effort` and `stream_options`, for a server
-    /// known to reject them. What the answer must meet, `tool_choice` and `response_format`, is
-    /// not optional and stays.
+    /// known to reject them, or not (the default). What the answer must meet, `tool_choice` and
+    /// `response_format`, is not optional and stays.
+    ///
+    /// ```
+    /// use svir::openai::chat::Encoder;
+    /// use svir::{Effort, Request};
+    ///
+    /// let request = Request::new("m").reasoning(Effort::Low).user("hi");
+    /// let body = Encoder::new().lean(true).encode(&request)?.into_bytes()?;
+    /// assert!(!String::from_utf8_lossy(&body).contains("reasoning_effort"));
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn lean(mut self, lean: bool) -> Self {
         self.lean = lean;
         self
     }
 
-    /// Whether to ask for token usage when the request does not say. Off by default here; the
-    /// client turns it on.
+    /// Sets whether to ask for token usage, with `stream_options.include_usage`, when the
+    /// request does not say. Off by default here; the client turns it on.
+    ///
+    /// ```
+    /// use svir::openai::chat::Encoder;
+    /// use svir::Request;
+    ///
+    /// let body = Encoder::new().include_usage(true).encode(&Request::new("m").user("hi"))?;
+    /// let text = String::from_utf8_lossy(&body.into_bytes()?).into_owned();
+    /// assert!(text.contains(r#""stream_options":{"include_usage":true}"#));
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn include_usage(mut self, include: bool) -> Self {
         self.include_usage = include;
         self
     }
 
     /// Sets how many bytes of an attachment are read at a time, rounded down to a multiple of 3
-    /// and at least 3. The default, 48 KiB, suits everything but tests.
+    /// and at least 3. The default, 48 KiB, suits everything but tests: the bytes of the body
+    /// are the same whatever the block.
+    ///
+    /// ```
+    /// use svir::openai::chat::Encoder;
+    /// use svir::{Message, Request, TextFile};
+    ///
+    /// let request = Request::new("m").message(Message::user("Read this:").with(TextFile::text("a.txt", "abc")));
+    /// let small = Encoder::new().block_bytes(3).encode(&request)?.into_bytes()?;
+    /// let large = Encoder::new().encode(&request)?.into_bytes()?;
+    /// assert_eq!(small, large);
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn block_bytes(mut self, bytes: usize) -> Self {
         self.settings.block_bytes(bytes);
         self
@@ -87,6 +120,15 @@ impl Encoder {
     /// [`ErrorKind::ContextOverflow`](crate::ErrorKind::ContextOverflow) before anything is sent.
     /// The estimate is the body length in bytes, which never underestimates text, with each
     /// image's base64 counted as no more than [`image_tokens`](Self::image_tokens).
+    ///
+    /// ```
+    /// use svir::openai::chat::Encoder;
+    /// use svir::{ErrorKind, Request};
+    ///
+    /// let request = Request::new("m").max_tokens(4096).user("Name a river.");
+    /// let error = Encoder::new().context_tokens(1024).encode(&request).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::ContextOverflow);
+    /// ```
     pub fn context_tokens(mut self, tokens: u64) -> Self {
         self.settings.context_tokens(tokens);
         self
@@ -96,14 +138,29 @@ impl Encoder {
     /// this many tokens. 16384 by default, the most the common vision encoders make of one image
     /// at their default settings; a model that charges less, as hosted APIs do, can be given its
     /// own figure. Without [`context_tokens`](Self::context_tokens) it has no effect.
+    ///
+    /// ```
+    /// use svir::openai::chat::Encoder;
+    ///
+    /// let encoder = Encoder::new().context_tokens(200_000).image_tokens(1_600);
+    /// # let _ = encoder;
+    /// ```
     pub fn image_tokens(mut self, tokens: u64) -> Self {
         self.settings.image_tokens(tokens);
         self
     }
 
     /// Encodes `request` without I/O. Every attachment must be in memory; one held as a file
-    /// path is [`ErrorKind::Attachment`](crate::ErrorKind::Attachment), and needs
-    /// `encode_files`.
+    /// path needs `encode_files` (feature `client`).
+    ///
+    /// # Errors
+    ///
+    /// Fails before anything is read with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported)
+    /// for a part its message's role cannot carry or a tool choice the request cannot meet,
+    /// with [`ErrorKind::Attachment`](crate::ErrorKind::Attachment) for an attachment held as a
+    /// file path or an image without a media type, and with
+    /// [`ErrorKind::ContextOverflow`](crate::ErrorKind::ContextOverflow) for a request that does
+    /// not fit the [`context_tokens`](Self::context_tokens) set.
     pub fn encode(&self, request: &Request) -> Result<Body, Error> {
         let choice = tool_choice(request)?;
 
@@ -114,6 +171,25 @@ impl Encoder {
     /// and a text file's length once escaped, which takes one read of the file unless
     /// [`TextFile::escaped_len`] declares it. The files are read again while the body streams,
     /// and must not have changed by then.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`encode`](Self::encode) does, but for files, and with
+    /// [`ErrorKind::Attachment`](crate::ErrorKind::Attachment) for a file that cannot be read,
+    /// or a text file that is not UTF-8.
+    ///
+    /// ```no_run
+    /// use svir::openai::chat::Encoder;
+    /// use svir::{Image, Message, Request};
+    ///
+    /// # async fn run() -> Result<(), svir::Error> {
+    /// let request = Request::new("m")
+    ///     .message(Message::user("What is this?").with(Image::path("photo.jpg")));
+    /// let body = Encoder::new().encode_files(&request).await?;
+    /// println!("{} bytes", body.len());
+    /// # Ok(())
+    /// # }
+    /// ```
     #[cfg(feature = "client")]
     pub async fn encode_files(&self, request: &Request) -> Result<Body, Error> {
         // A tool choice that cannot be met fails before any file is read.

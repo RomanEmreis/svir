@@ -9,14 +9,18 @@ use crate::{Part, ToolCall};
 /// Tokens per second is meaningless over a shorter window.
 const MIN_RATE_WINDOW: Duration = Duration::from_millis(50);
 
-/// One item of an answer stream.
+/// One item of an answer stream: pieces of the answer as they arrive, then the whole answer.
+///
+/// Pieces are for display. What the next request, or a tool, acts on is in
+/// [`Completed`](Self::Completed), which is always the last item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Event {
     /// A piece of the answer, for display.
     Text(String),
-    /// A piece of the model's reasoning, for display.
+    /// A piece of the model's reasoning, for display. Empty from an API that hides the
+    /// reasoning.
     Reasoning(Reasoning),
     /// A piece of a tool call, for display only: calls are executable once complete, in
     /// [`Completion::calls`].
@@ -44,7 +48,15 @@ pub struct ToolCallDelta {
 }
 
 impl ToolCallDelta {
-    /// A piece of the arguments of call `index`.
+    /// Creates a piece of the arguments of call `index`, with no ID and no name.
+    ///
+    /// ```
+    /// use svir::ToolCallDelta;
+    ///
+    /// let mut delta = ToolCallDelta::new(0, r#"{"city":"#);
+    /// delta.name = Some("weather".into());
+    /// assert_eq!(delta.index, 0);
+    /// ```
     pub fn new(index: usize, arguments: impl Into<String>) -> Self {
         Self {
             index,
@@ -57,7 +69,8 @@ impl ToolCallDelta {
 
 /// Reasoning, and where in the response it came from.
 ///
-/// The source matters when reasoning is sent back: a server expects its own field back.
+/// The source matters when reasoning is sent back: a server expects its own field back, with
+/// its [`signature`](Self::signature) and [`id`](Self::id) unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Reasoning {
@@ -78,7 +91,16 @@ pub struct Reasoning {
 }
 
 impl Reasoning {
-    /// Reasoning from `source`.
+    /// Creates reasoning from `source`, with no signature and no ID: for a stored conversation
+    /// replayed, or a test.
+    ///
+    /// ```
+    /// use svir::{Reasoning, ReasoningSource};
+    ///
+    /// let thinking = Reasoning::new(ReasoningSource::Thinking, "The user wants a river.")
+    ///     .signature("EqQBCkYIBxgCKkA...");
+    /// assert_eq!(thinking.signature.as_deref(), Some("EqQBCkYIBxgCKkA..."));
+    /// ```
     pub fn new(source: ReasoningSource, text: impl Into<String>) -> Self {
         Self {
             source,
@@ -88,13 +110,13 @@ impl Reasoning {
         }
     }
 
-    /// Sets what the server needs back with this reasoning.
+    /// Sets what the server needs back with this reasoning, as the server sent it.
     pub fn signature(mut self, signature: impl Into<String>) -> Self {
         self.signature = Some(signature.into());
         self
     }
 
-    /// Sets the ID the server gave the reasoning.
+    /// Sets the ID the server gave the reasoning, as the server sent it.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
@@ -122,7 +144,7 @@ pub enum ReasoningSource {
     Encrypted,
 }
 
-/// Why the model stopped.
+/// Why the model stopped: the finish of a [`Completion`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -131,7 +153,8 @@ pub enum FinishReason {
     Stop,
     /// The model called tools and waits for their results.
     ToolCalls,
-    /// The output limit cut the answer off.
+    /// The output limit cut the answer off. Its calls are in [`Completion::cut_calls`], never to
+    /// run.
     Length,
     /// The server's content filter stopped the answer, or flagged it after streaming it; the
     /// text that was sent is kept.
@@ -161,7 +184,14 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Input and output tokens.
+    /// Creates usage of `input` and `output` tokens, with no total and no reasoning count.
+    ///
+    /// ```
+    /// use svir::Usage;
+    ///
+    /// let usage = Usage::new(120, 30);
+    /// assert_eq!(usage.total, None);
+    /// ```
     pub fn new(input: u64, output: u64) -> Self {
         Self {
             input,
@@ -187,7 +217,15 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// The first and last visible tokens.
+    /// Creates a timing of the first and last visible tokens, from the start of the response.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use svir::Timing;
+    ///
+    /// let timing = Timing::new(Duration::from_millis(400), Duration::from_secs(3));
+    /// assert!(timing.first_token < timing.last_token);
+    /// ```
     pub fn new(first_token: Duration, last_token: Duration) -> Self {
         Self {
             first_token,
@@ -196,11 +234,25 @@ impl Timing {
     }
 }
 
-/// A whole answer.
+/// A whole answer: what [`Event::Completed`] carries, and what `Client::complete` returns.
 ///
 /// Turned into a [`Message`](crate::Message), or added with
 /// [`Request::assistant`](crate::Request::assistant), it keeps everything the next request needs:
-/// text, tool calls, and reasoning.
+/// text, tool calls, and reasoning, in the order they arrived.
+///
+/// ```
+/// use svir::{Completion, FinishReason, Request, ToolCall, ToolResult};
+///
+/// let mut done = Completion::new(FinishReason::ToolCalls);
+/// done.calls = vec![ToolCall::new("call-1", "now", "{}")];
+///
+/// let results = vec![ToolResult::new("call-1", "12:00")];
+/// let next = Request::new("m")
+///     .user("What time is it?")
+///     .assistant(done)
+///     .tool_results(results);
+/// assert_eq!(next.messages.len(), 3);
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Completion {
@@ -236,7 +288,8 @@ pub struct Completion {
 }
 
 impl Completion {
-    /// An empty answer that stopped for `finish`.
+    /// Creates an empty answer that stopped for `finish`: for a stored conversation replayed,
+    /// or a test.
     pub fn new(finish: FinishReason) -> Self {
         Self {
             finish,
@@ -260,6 +313,29 @@ impl Completion {
     ///
     /// Nothing else checks the answer against the format: `T` is what it is checked against. The
     /// text alone is read, so an answer a server sent as reasoning with no text does not parse.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a finish other than [`FinishReason::Stop`], and for text that is not JSON `T`
+    /// deserializes from.
+    ///
+    /// ```
+    /// use serde::Deserialize;
+    /// use svir::{Completion, FinishReason};
+    ///
+    /// #[derive(Deserialize)]
+    /// struct River {
+    ///     name: String,
+    /// }
+    ///
+    /// let mut done = Completion::new(FinishReason::Stop);
+    /// done.text = r#"{"name": "Svir"}"#.into();
+    /// assert_eq!(done.parse::<River>()?.name, "Svir");
+    ///
+    /// done.finish = FinishReason::Length;
+    /// assert!(done.parse::<River>().is_err());
+    /// # Ok::<(), serde_json::Error>(())
+    /// ```
     pub fn parse<T: DeserializeOwned>(&self) -> serde_json::Result<T> {
         if self.finish != FinishReason::Stop {
             return Err(serde::de::Error::custom(format_args!(
@@ -275,6 +351,16 @@ impl Completion {
     ///
     /// `None` without usage or timing, with one output token or fewer, or over a window shorter
     /// than 50 ms: there is no honest rate then.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use svir::{Completion, FinishReason, Timing, Usage};
+    ///
+    /// let mut done = Completion::new(FinishReason::Stop);
+    /// done.usage = Some(Usage::new(10, 100));
+    /// done.timing = Some(Timing::new(Duration::from_secs(1), Duration::from_secs(3)));
+    /// assert_eq!(done.tokens_per_second(), Some(50.0));
+    /// ```
     pub fn tokens_per_second(&self) -> Option<f64> {
         let usage = self.usage.as_ref()?;
         let timing = self.timing.as_ref()?;

@@ -137,7 +137,11 @@ enum End {
 }
 
 impl Decoder {
-    /// A decoder in `mode`, with the default limits, splitting `<think>` tags in the text.
+    /// Creates a decoder in `mode`, with the default limits, splitting `<think>` tags in the
+    /// text.
+    ///
+    /// [`Completion::timing`](crate::Completion::timing) counts from the moment the decoder is
+    /// created: create it when the response starts.
     pub fn new(mode: Mode) -> Self {
         let limits = Limits::default();
         Self {
@@ -161,38 +165,57 @@ impl Decoder {
         }
     }
 
-    /// A decoder that treats anything unknown or inconsistent as an error, but for event types
-    /// the API adds, which it skips (D61).
+    /// Creates a decoder that treats anything unknown or inconsistent as an error, as
+    /// [`Mode::Strict`] says, but for event types the API adds, which it skips.
     pub fn strict() -> Self {
         Self::new(Mode::Strict)
     }
 
-    /// A decoder that skips unknown input and tolerates inconsistent metadata. It still enforces
-    /// limits, truncation, and the consistency of items and tool calls.
+    /// Creates a decoder that skips unknown input and tolerates inconsistent metadata, as
+    /// [`Mode::Lenient`] says. It still enforces limits, truncation, and the consistency of
+    /// items and tool calls.
     pub fn lenient() -> Self {
         Self::new(Mode::Lenient)
     }
 
-    /// Sets the limits. Call before the first [`push`](Self::push).
+    /// Sets the bounds on the response, [`Limits::default`] unless set. Call before the first
+    /// [`push`](Self::push).
+    ///
+    /// ```
+    /// use svir::openai::responses::Decoder;
+    /// use svir::Limits;
+    ///
+    /// let decoder = Decoder::strict().limits(Limits::default().tool_calls(8));
+    /// # let _ = decoder;
+    /// ```
     pub fn limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self.framer = Framer::named(self.mode, limits);
         self
     }
 
-    /// Sets what to do with `<think>` tags in the answer text. Call before the first
-    /// [`push`](Self::push).
+    /// Sets what to do with `<think>` tags in the answer text, [`Think::Split`] unless set.
+    /// Call before the first [`push`](Self::push).
+    ///
+    /// ```
+    /// use svir::openai::responses::Decoder;
+    /// use svir::Think;
+    ///
+    /// let decoder = Decoder::lenient().think(Think::Keep);
+    /// # let _ = decoder;
+    /// ```
     pub fn think(mut self, think: Think) -> Self {
         self.think = (think == Think::Split).then(ThinkSplitter::default);
         self
     }
 
-    /// Whether the stream is over: completed, or failed.
+    /// Returns whether the stream is over: completed, or failed.
     pub fn is_done(&self) -> bool {
         self.state != State::Open
     }
 
-    /// Feeds the next bytes and returns what they complete, in order.
+    /// Feeds the next bytes and returns what they complete, in order. A piece may end anywhere,
+    /// inside an event or a character.
     ///
     /// At most one item is an error, and it is the last. After [`Event::Completed`] or an error,
     /// nothing more is returned.
@@ -216,9 +239,12 @@ impl Decoder {
         out
     }
 
-    /// Ends the input. A stream that has not completed is
-    /// [`ErrorKind::TruncatedStream`]; one that completed, or already failed through
-    /// [`push`](Self::push), has nothing more to report.
+    /// Ends the input.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ErrorKind::TruncatedStream`] for a stream that has not completed. One that
+    /// completed, or already failed through [`push`](Self::push), has nothing more to report.
     pub fn finish(self) -> Result<(), Error> {
         match self.state {
             State::Open => Err(Error::new(ErrorKind::TruncatedStream)

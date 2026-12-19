@@ -1,4 +1,8 @@
 //! A request body whose length is known before its first byte.
+//!
+//! An encoder makes a [`Body`]; the client sends it as a `BodyStream` (feature `client`), which
+//! reads attachment files as it goes. [`escaped_len`] measures a text file once, for
+//! [`TextFile::escaped_len`](crate::TextFile::escaped_len) to declare later.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
@@ -82,18 +86,36 @@ impl Body {
         }
     }
 
-    /// The exact length in bytes, for `Content-Length`.
+    /// Returns the exact length in bytes, for `Content-Length`: what the body yields, whole or
+    /// as a stream.
     pub fn len(&self) -> u64 {
         self.length
     }
 
-    /// Whether the body has no bytes. A request body always has some.
+    /// Returns whether the body has no bytes. A request body always has some.
     pub fn is_empty(&self) -> bool {
         self.length == 0
     }
 
-    /// The whole body in memory. An attachment held as a file path is
-    /// [`ErrorKind::Attachment`]: read those with `into_stream`.
+    /// Returns the whole body in memory, for an HTTP client that sends a body whole.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ErrorKind::Attachment`] for an attachment held as a file path: such a body
+    /// is read with `into_stream` (feature `client`).
+    ///
+    /// ```
+    /// use svir::openai::chat::Encoder;
+    /// use svir::{Image, Message, Request};
+    ///
+    /// let request = Request::new("m")
+    ///     .message(Message::user("What is this?").with(Image::bytes(&b"GIF89a"[..], "image/gif")));
+    /// let body = Encoder::new().encode(&request)?;
+    ///
+    /// let length = body.len();
+    /// assert_eq!(body.into_bytes()?.len() as u64, length);
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn into_bytes(self) -> Result<Bytes, Error> {
         let mut out = Vec::with_capacity(usize::try_from(self.length).unwrap_or(0));
         for segment in self.segments {
@@ -115,10 +137,10 @@ impl Body {
         Ok(Bytes::from(out))
     }
 
-    /// The body as a stream of blocks. Files are opened and read only as the stream is polled.
-    /// A file that cannot be read, or is no longer what it was when the body was built, ends the
-    /// stream with [`ErrorKind::Attachment`] rather than sending bytes that disagree with
-    /// [`len`](Self::len).
+    /// Returns the body as a stream of blocks (feature `client`). Files are opened and read only
+    /// as the stream is polled. A file that cannot be read, or is no longer what it was when the
+    /// body was built, ends the stream with [`ErrorKind::Attachment`] rather than sending bytes
+    /// that disagree with [`len`](Self::len).
     #[cfg(feature = "client")]
     pub fn into_stream(self) -> BodyStream {
         BodyStream::new(self.segments, self.block)

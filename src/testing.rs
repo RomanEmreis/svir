@@ -76,7 +76,8 @@ pub struct Received {
 }
 
 impl Received {
-    /// The first value of header `name`, which must be lowercase.
+    /// Returns the first value of header `name`, which must be lowercase, if the request has
+    /// it.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -84,7 +85,11 @@ impl Received {
             .map(|(_, value)| value.as_str())
     }
 
-    /// The body, read as JSON.
+    /// Returns the body, read as JSON: what the client sent, to check against the request.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a body that is not JSON, such as the empty body of a model listing.
     pub fn json(&self) -> serde_json::Result<Value> {
         serde_json::from_slice(&self.body)
     }

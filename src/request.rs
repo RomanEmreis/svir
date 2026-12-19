@@ -5,11 +5,18 @@ use serde_json::Value;
 
 use crate::{Completion, Message, Tool, ToolChoice, ToolResult, Toolbox};
 
-/// How much the model should reason before answering.
+/// How much the model should reason before answering, set with [`Request::reasoning`].
 ///
-/// Each wire API maps it explicitly: Chat Completions sends `reasoning_effort`, with `Off` as
-/// `none`. Which levels a model takes is the model's: a level is sent as set, and a server that
-/// does not take it may reject the request.
+/// Each wire API maps it explicitly:
+///
+/// - Chat Completions sends `reasoning_effort`, and the Responses API `reasoning.effort`, by the
+///   level's name in lowercase, with `Off` as `none`.
+/// - The Messages API turns adaptive thinking on at that `output_config.effort`, and off for
+///   `Off`. It has no `Minimal` level: a request with it fails with
+///   [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) before it is sent.
+///
+/// Which levels a model takes is the model's: a level is sent as set, and a server that does not
+/// take it may reject the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -31,11 +38,15 @@ pub enum Effort {
     Max,
 }
 
-/// The shape of the answer's text.
+/// The shape of the answer's text, set with [`Request::response_format`].
 ///
-/// Each wire API maps it explicitly: Chat Completions sends `response_format`. `Text` is every
-/// server's default and is not sent. The answer is not checked against it when it arrives;
-/// [`Completion::parse`] reads it into a type.
+/// Each wire API maps it explicitly: Chat Completions sends `response_format`, the Responses API
+/// `text.format`, and the Messages API `output_config.format`, which takes a schema only: `Json`
+/// fails there with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported). `Text` is every
+/// server's default and is not sent.
+///
+/// The answer is not checked against it when it arrives; [`Completion::parse`] reads it into a
+/// type.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -90,7 +101,7 @@ pub struct Schema {
 }
 
 impl Schema {
-    /// The schema `schema`, named `name`.
+    /// Creates a schema named `name`, not strict.
     pub fn new(name: impl Into<String>, schema: Value) -> Self {
         Self {
             name: name.into(),
@@ -99,7 +110,26 @@ impl Schema {
         }
     }
 
-    /// The schema of `T`, named after it, with its doc comments as descriptions.
+    /// Creates the schema of `T`, named after it, with its doc comments as descriptions
+    /// (feature `schemars`). Not strict.
+    ///
+    /// ```
+    /// use schemars::JsonSchema;
+    /// use svir::{Request, Schema};
+    ///
+    /// /// The weather in a city.
+    /// #[derive(JsonSchema)]
+    /// struct Weather {
+    ///     city: String,
+    ///     celsius: f64,
+    /// }
+    ///
+    /// let schema = Schema::of::<Weather>();
+    /// assert_eq!(schema.name, "Weather");
+    /// assert_eq!(schema.schema["description"], "The weather in a city.");
+    ///
+    /// let request = Request::new("m").response_format(schema).user("The weather in Oslo?");
+    /// ```
     #[cfg(feature = "schemars")]
     pub fn of<T: schemars::JsonSchema>() -> Self {
         Self::new(T::schema_name(), crate::tool::schema_of::<T>())
@@ -110,7 +140,16 @@ impl Schema {
     /// OpenAI and Azure OpenAI guarantee an answer that matches only in strict mode, and accept
     /// a schema for it only when every object lists all of its properties as required and sets
     /// `additionalProperties` to `false`; a schema derived from a type may need attributes for
-    /// that. Local servers keep to the schema by constrained sampling, strict or not.
+    /// that. Local servers keep to the schema by constrained sampling, strict or not. The
+    /// Messages API has no strict mode and sends no such flag.
+    ///
+    /// ```
+    /// use serde_json::json;
+    /// use svir::Schema;
+    ///
+    /// let schema = Schema::new("city", json!({"type": "string"})).strict(true);
+    /// assert!(schema.strict);
+    /// ```
     pub fn strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self
@@ -126,7 +165,8 @@ impl Schema {
 pub struct Request {
     /// The model, by the ID its server uses.
     pub model: String,
-    /// The system prompt. A field rather than a message: each API puts it where it expects it.
+    /// The system prompt. A field rather than a message: each API puts it where it expects it,
+    /// as a system message, `instructions`, or `system`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// The conversation, in order.
@@ -141,7 +181,7 @@ pub struct Request {
     /// The shape of the answer. The default is text.
     #[serde(default, skip_serializing_if = "ResponseFormat::is_text")]
     pub response_format: ResponseFormat,
-    /// The most tokens to generate.
+    /// The most tokens to generate. The Messages API needs it in every request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
     /// Sampling temperature.
@@ -150,16 +190,26 @@ pub struct Request {
     /// Reasoning effort.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Effort>,
-    /// Whether to ask for token usage. Unset means the client's default, which is on.
+    /// Whether to ask a Chat Completions server for token usage. Unset means the client's
+    /// default, which is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_usage: Option<bool>,
-    /// Whether reasoning in earlier answers is sent back, under the field it arrived in.
+    /// Whether Chat Completions reasoning in earlier answers is sent back, under the field it
+    /// arrived in. The reasoning of the Messages and Responses APIs always goes back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub send_reasoning: bool,
 }
 
 impl Request {
-    /// An empty request to `model`.
+    /// Creates an empty request to `model`, by the ID its server uses. Nothing else is set: the
+    /// server's defaults apply.
+    ///
+    /// ```
+    /// use svir::Request;
+    ///
+    /// let request = Request::new("qwen3-27b").user("Why do rivers meander?");
+    /// assert_eq!(request.model, "qwen3-27b");
+    /// ```
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
@@ -176,41 +226,105 @@ impl Request {
         }
     }
 
-    /// Sets the system prompt.
+    /// Sets the system prompt, replacing one set before.
+    ///
+    /// ```
+    /// use svir::Request;
+    ///
+    /// let request = Request::new("m").system("Be precise.").user("Name a river.");
+    /// assert_eq!(request.system.as_deref(), Some("Be precise."));
+    /// ```
     pub fn system(mut self, prompt: impl Into<String>) -> Self {
         self.system = Some(prompt.into());
         self
     }
 
-    /// Adds a user message with this text.
+    /// Adds a user message with this text, after the messages already there.
+    ///
+    /// ```
+    /// use svir::{Request, Role};
+    ///
+    /// let request = Request::new("m").user("Name a river.");
+    /// assert_eq!(request.messages[0].role, Role::User);
+    /// ```
     pub fn user(self, text: impl Into<String>) -> Self {
         self.message(Message::user(text))
     }
 
-    /// Adds a message.
+    /// Adds a message, after the ones already there: one with attachments, or one from a
+    /// stored conversation.
+    ///
+    /// ```
+    /// use svir::{Image, Message, Request};
+    ///
+    /// let request = Request::new("m").message(
+    ///     Message::user("What is in this picture?").with(Image::path("photo.jpg")),
+    /// );
+    /// assert_eq!(request.messages[0].parts.len(), 2);
+    /// ```
     pub fn message(mut self, message: Message) -> Self {
         self.messages.push(message);
         self
     }
 
-    /// Adds the model's answer, with its text, tool calls, and reasoning.
+    /// Adds the model's answer, with its text, tool calls, and reasoning, in the order they
+    /// arrived: the next request of a conversation or of a tool loop needs it as it came. Calls
+    /// the output limit cut off are left out.
+    ///
+    /// ```
+    /// use svir::{Completion, FinishReason, Request, Role};
+    ///
+    /// let mut done = Completion::new(FinishReason::Stop);
+    /// done.text = "The Svir.".into();
+    ///
+    /// let request = Request::new("m").user("Name a river.").assistant(done).user("Another?");
+    /// assert_eq!(request.messages[1].role, Role::Assistant);
+    /// ```
     pub fn assistant(self, done: Completion) -> Self {
         self.message(Message::from(done))
     }
 
-    /// Adds the result of tool call `call_id`.
+    /// Adds the result of tool call `call_id`, as a tool message of its own. A failed call is
+    /// added with [`ToolResult::error`] and [`message`](Self::message) or
+    /// [`tool_results`](Self::tool_results).
+    ///
+    /// ```
+    /// use svir::{Request, Role};
+    ///
+    /// let request = Request::new("m").tool_result("call-1", "12:00");
+    /// assert_eq!(request.messages[0].role, Role::Tool);
+    /// ```
     pub fn tool_result(self, call_id: impl Into<String>, content: impl Into<String>) -> Self {
         self.message(Message::tool_result(ToolResult::new(call_id, content)))
     }
 
-    /// Adds tool results, one message each.
+    /// Adds tool results, one message each, in order: what
+    /// [`Toolbox::call_all`](crate::Toolbox::call_all) returns.
+    ///
+    /// ```
+    /// use svir::{Request, ToolResult};
+    ///
+    /// let request = Request::new("m").tool_results([
+    ///     ToolResult::new("call-1", "12:00"),
+    ///     ToolResult::error("call-2", "no such city"),
+    /// ]);
+    /// assert_eq!(request.messages.len(), 2);
+    /// ```
     pub fn tool_results(mut self, results: impl IntoIterator<Item = ToolResult>) -> Self {
         self.messages
             .extend(results.into_iter().map(Message::tool_result));
         self
     }
 
-    /// Adds a tool the model may call.
+    /// Adds a tool the model may call. Answering its calls is the caller's; a tool set does
+    /// both, with [`tools`](Self::tools).
+    ///
+    /// ```
+    /// use svir::{Request, Tool};
+    ///
+    /// let request = Request::new("m").tool(Tool::new("now", "The current time."));
+    /// assert_eq!(request.tools[0].name, "now");
+    /// ```
     pub fn tool(mut self, tool: Tool) -> Self {
         self.tools.push(tool);
         self
@@ -218,6 +332,15 @@ impl Request {
 
     /// Adds the tools of a tool set, such as [`Tools`](crate::Tools). The request takes their
     /// descriptions; answering the model's calls stays with the tool set.
+    ///
+    /// ```
+    /// use svir::{Request, Tool, Tools};
+    ///
+    /// let now = Tool::new("now", "The current time.");
+    /// let tools = Tools::new().add_tool(now, |_: serde_json::Value| async { "12:00" });
+    /// let request = Request::new("m").tools(&tools).user("What time is it?");
+    /// assert_eq!(request.tools.len(), 1);
+    /// ```
     pub fn tools(mut self, toolbox: &(impl Toolbox + ?Sized)) -> Self {
         self.tools.extend(toolbox.tools());
         self
@@ -234,6 +357,15 @@ impl Request {
     ///
     /// The answer is not checked against the choice: a server may take it and not keep it, as
     /// LM Studio does with `Required`. [`Completion::calls`] says what the model called.
+    ///
+    /// ```
+    /// use svir::{Request, Tool, ToolChoice};
+    ///
+    /// let request = Request::new("m")
+    ///     .tool(Tool::new("now", "The current time."))
+    ///     .tool_choice(ToolChoice::tool("now"))
+    ///     .user("What time is it?");
+    /// ```
     pub fn tool_choice(mut self, choice: ToolChoice) -> Self {
         self.tool_choice = choice;
         self
@@ -250,36 +382,89 @@ impl Request {
     /// A server may hold a reasoning model's reasoning to the format too, and send the whole
     /// answer as reasoning and no text: LM Studio does with reasoning on. Ask such a server for
     /// [`Effort::Off`] with the format.
+    ///
+    /// ```
+    /// use svir::{Request, ResponseFormat};
+    ///
+    /// let request = Request::new("m")
+    ///     .response_format(ResponseFormat::Json)
+    ///     .user("Three rivers of Russia, as a JSON object.");
+    /// ```
     pub fn response_format(mut self, format: impl Into<ResponseFormat>) -> Self {
         self.response_format = format.into();
         self
     }
 
-    /// Sets the reasoning effort.
+    /// Sets the reasoning effort. Unset, the model's default applies; [`Effort`] says how each
+    /// wire API sends it.
+    ///
+    /// ```
+    /// use svir::{Effort, Request};
+    ///
+    /// let request = Request::new("m").reasoning(Effort::Low).user("Name a river.");
+    /// assert_eq!(request.reasoning, Some(Effort::Low));
+    /// ```
     pub fn reasoning(mut self, effort: Effort) -> Self {
         self.reasoning = Some(effort);
         self
     }
 
-    /// Sets the most tokens to generate.
+    /// Sets the most tokens to generate. Unset, the server's default applies; the Messages API
+    /// has none, and a request to it without this fails with
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) before it is sent.
+    ///
+    /// With a context size set (`ClientBuilder::context_tokens`, or `context_tokens` on an
+    /// encoder), the request and this many tokens must fit in it together.
+    ///
+    /// ```
+    /// use svir::Request;
+    ///
+    /// let request = Request::new("m").max_tokens(4096).user("Name a river.");
+    /// assert_eq!(request.max_tokens, Some(4096));
+    /// ```
     pub fn max_tokens(mut self, tokens: u64) -> Self {
         self.max_tokens = Some(tokens);
         self
     }
 
-    /// Sets the sampling temperature.
+    /// Sets the sampling temperature. Unset, the server's default applies.
+    ///
+    /// ```
+    /// use svir::Request;
+    ///
+    /// let request = Request::new("m").temperature(0.2).user("Name a river.");
+    /// assert_eq!(request.temperature, Some(0.2));
+    /// ```
     pub fn temperature(mut self, temperature: f32) -> Self {
         self.temperature = Some(temperature);
         self
     }
 
-    /// Asks for token usage, or not, overriding the client's default.
+    /// Asks a Chat Completions server for token usage, or not, overriding the client's default
+    /// (`ClientBuilder::include_usage`). The Messages and Responses APIs report usage unasked.
+    ///
+    /// ```
+    /// use svir::Request;
+    ///
+    /// let request = Request::new("m").include_usage(false).user("Name a river.");
+    /// assert_eq!(request.include_usage, Some(false));
+    /// ```
     pub fn include_usage(mut self, include: bool) -> Self {
         self.include_usage = Some(include);
         self
     }
 
-    /// Sends reasoning in earlier answers back, or not (the default).
+    /// Sends the Chat Completions reasoning of earlier answers back, or not (the default), under
+    /// the field it arrived in: for a server that wants it to carry on a train of thought.
+    /// Reasoning read out of `<think>` tags is never sent back. The reasoning of the Messages
+    /// and Responses APIs always goes back to its API, whatever this says.
+    ///
+    /// ```
+    /// use svir::Request;
+    ///
+    /// let request = Request::new("m").send_reasoning(true);
+    /// assert!(request.send_reasoning);
+    /// ```
     pub fn send_reasoning(mut self, send: bool) -> Self {
         self.send_reasoning = send;
         self

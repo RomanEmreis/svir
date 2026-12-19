@@ -81,7 +81,9 @@ impl<B: Backend> RawStream<B> {
         stream
     }
 
-    /// The next piece, or `None` when the response is over.
+    /// Returns the next piece of the response as it arrived, or `None` when the response is
+    /// over. A server silent past the idle timeout ends it with [`ErrorKind::Timeout`]; a
+    /// broken connection with [`ErrorKind::Transport`].
     pub async fn next(&mut self) -> Option<Result<Bytes, Error>> {
         poll_fn(|cx| Pin::new(&mut *self).poll_next(cx)).await
     }
@@ -179,12 +181,29 @@ impl<B: Backend> EventStream<B> {
         }
     }
 
-    /// The next event, or `None` when the stream is over.
+    /// Returns the next event, or `None` when the stream is over: after
+    /// [`Event::Completed`], or after an error.
     pub async fn next(&mut self) -> Option<Result<Event, Error>> {
         poll_fn(|cx| Pin::new(&mut *self).poll_next(cx)).await
     }
 
-    /// Reads the stream to its end and returns the whole answer.
+    /// Reads the stream to its end and returns the whole answer, skipping the pieces.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the error that ends the stream, such as [`ErrorKind::TruncatedStream`] for a
+    /// stream that ends before the answer does.
+    ///
+    /// ```no_run
+    /// use svir::prelude::*;
+    ///
+    /// # async fn run(client: Client, request: Request) -> Result<(), svir::Error> {
+    /// let stream = client.stream(&request).await?;
+    /// let done = stream.completion().await?;
+    /// println!("{}", done.text);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn completion(mut self) -> Result<Completion, Error> {
         while let Some(event) = self.next().await {
             if let Event::Completed(done) = event? {
@@ -197,6 +216,18 @@ impl<B: Backend> EventStream<B> {
 
     /// Fails the stream with [`ErrorKind::Timeout`] if nothing of the answer (text, reasoning, or
     /// a piece of a tool call) has arrived by `deadline`. An earlier deadline already set stays.
+    ///
+    /// ```
+    /// use std::time::{Duration, Instant};
+    /// use svir::layer::Next;
+    /// use svir::prelude::*;
+    ///
+    /// # #[allow(dead_code)]
+    /// async fn quick(request: Request, next: Next) -> Result<EventStream, Error> {
+    ///     let deadline = Instant::now() + Duration::from_secs(30);
+    ///     Ok(next.run(request).await?.first_token_by(deadline))
+    /// }
+    /// ```
     pub fn first_token_by(mut self, deadline: std::time::Instant) -> Self {
         earlier(&mut self.first_token, deadline);
         self
@@ -204,13 +235,36 @@ impl<B: Backend> EventStream<B> {
 
     /// Fails the stream with [`ErrorKind::Timeout`] if the answer is not complete by `deadline`.
     /// An earlier deadline already set stays.
+    ///
+    /// ```
+    /// use std::time::{Duration, Instant};
+    /// use svir::layer::Next;
+    /// use svir::prelude::*;
+    ///
+    /// # #[allow(dead_code)]
+    /// async fn bounded(request: Request, next: Next) -> Result<EventStream, Error> {
+    ///     let deadline = Instant::now() + Duration::from_secs(600);
+    ///     Ok(next.run(request).await?.complete_by(deadline))
+    /// }
+    /// ```
     pub fn complete_by(mut self, deadline: std::time::Instant) -> Self {
         earlier(&mut self.complete, deadline);
         self
     }
 
     /// Fails the stream with [`ErrorKind::Timeout`] if the server sends nothing for `limit`. A
-    /// lower limit already set stays.
+    /// lower limit already set, such as the client's, stays.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use svir::layer::Next;
+    /// use svir::prelude::*;
+    ///
+    /// # #[allow(dead_code)]
+    /// async fn watchful(request: Request, next: Next) -> Result<EventStream, Error> {
+    ///     Ok(next.run(request).await?.idle_timeout(Duration::from_secs(20)))
+    /// }
+    /// ```
     pub fn idle_timeout(mut self, limit: Duration) -> Self {
         if let Some(bytes) = self.bytes.as_mut() {
             bytes.tighten_idle(limit);
@@ -220,7 +274,23 @@ impl<B: Backend> EventStream<B> {
     }
 
     /// Calls `watch` with every item just before it is returned, the last one included: for
-    /// metrics and logging. It sees the items; it cannot change them.
+    /// metrics and logging. It sees the items; it cannot change them. A watcher added before
+    /// runs first.
+    ///
+    /// ```
+    /// use svir::layer::Next;
+    /// use svir::prelude::*;
+    ///
+    /// # #[allow(dead_code)]
+    /// async fn counted(request: Request, next: Next) -> Result<EventStream, Error> {
+    ///     let stream = next.run(request).await?;
+    ///     Ok(stream.inspect(|item| {
+    ///         if let Ok(Event::Completed(done)) = item {
+    ///             println!("{:?} tokens out", done.usage.map(|usage| usage.output));
+    ///         }
+    ///     }))
+    /// }
+    /// ```
     pub fn inspect(mut self, watch: impl FnMut(&Result<Event, Error>) + Send + 'static) -> Self {
         self.inspectors.push(Box::new(watch));
         self

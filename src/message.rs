@@ -24,6 +24,20 @@ pub enum Role {
 }
 
 /// One turn of a conversation: a role, and its parts in order.
+///
+/// Built with [`Message::user`], [`Message::assistant`], or [`Message::tool_result`], and
+/// [`with`](Self::with) for more parts; a [`Completion`] becomes the model's message with
+/// `From`.
+///
+/// ```
+/// use svir::{Image, Message, TextFile};
+///
+/// let message = Message::user("What changed between these two?")
+///     .with(Image::path("before.png"))
+///     .with(Image::path("after.png"))
+///     .with(TextFile::path("diff.patch"));
+/// assert_eq!(message.parts.len(), 4);
+/// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Message {
@@ -34,7 +48,14 @@ pub struct Message {
 }
 
 impl Message {
-    /// An empty message from `role`.
+    /// Creates an empty message from `role`, for parts added with [`with`](Self::with).
+    ///
+    /// ```
+    /// use svir::{Message, Role};
+    ///
+    /// let message = Message::new(Role::User).with("Name a river.");
+    /// assert_eq!(message.parts.len(), 1);
+    /// ```
     pub fn new(role: Role) -> Self {
         Self {
             role,
@@ -42,23 +63,59 @@ impl Message {
         }
     }
 
-    /// A user message with this text. Empty text adds no part, so `Message::user("")` followed
-    /// by images carries only the images.
+    /// Creates a user message with this text. Empty text adds no part, so `Message::user("")`
+    /// followed by images carries only the images.
+    ///
+    /// ```
+    /// use svir::{Image, Message};
+    ///
+    /// let message = Message::user("").with(Image::path("photo.jpg"));
+    /// assert_eq!(message.parts.len(), 1);
+    /// ```
     pub fn user(text: impl Into<String>) -> Self {
         Self::new(Role::User).with_text(text.into())
     }
 
-    /// A model message with this text, for example when replaying a stored conversation.
+    /// Creates a model message with this text, for example when replaying a stored
+    /// conversation. Empty text adds no part. An answer from the model goes back whole with
+    /// [`Request::assistant`](crate::Request::assistant) instead, its reasoning and calls
+    /// included.
+    ///
+    /// ```
+    /// use svir::{Message, Request};
+    ///
+    /// let request = Request::new("m")
+    ///     .user("Name a river.")
+    ///     .message(Message::assistant("The Svir."))
+    ///     .user("Another?");
+    /// assert_eq!(request.messages.len(), 3);
+    /// ```
     pub fn assistant(text: impl Into<String>) -> Self {
         Self::new(Role::Assistant).with_text(text.into())
     }
 
-    /// A message carrying the result of one tool call.
+    /// Creates a tool message carrying the result of one tool call.
+    ///
+    /// ```
+    /// use svir::{Message, Role, ToolResult};
+    ///
+    /// let message = Message::tool_result(ToolResult::error("call-1", "no such city"));
+    /// assert_eq!(message.role, Role::Tool);
+    /// ```
     pub fn tool_result(result: ToolResult) -> Self {
         Self::new(Role::Tool).with(result)
     }
 
-    /// Adds a part after the ones already there.
+    /// Adds a part after the ones already there: text, an [`Image`], a [`TextFile`], or any
+    /// other [`Part`]. Which parts the message's role may carry is checked when the request is
+    /// encoded.
+    ///
+    /// ```
+    /// use svir::{Message, TextFile};
+    ///
+    /// let message = Message::user("Review this:").with(TextFile::text("notes.md", "# Notes"));
+    /// assert_eq!(message.parts.len(), 2);
+    /// ```
     pub fn with(mut self, part: impl Into<Part>) -> Self {
         self.parts.push(part.into());
         self
@@ -100,8 +157,10 @@ impl From<Completion> for Message {
 
 /// A piece of a message.
 ///
-/// Which parts a role may carry is checked when the request is encoded; nothing is dropped
-/// silently.
+/// Which parts a role may carry is checked when the request is encoded: a user message carries
+/// text, files, and images; a model message text, reasoning, and tool calls; a tool message tool
+/// results. Any other part fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported):
+/// nothing is dropped silently.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -174,7 +233,11 @@ pub enum Source {
     Bytes(#[serde(with = "base64_bytes")] Bytes),
 }
 
-/// An image attachment.
+/// An image attachment, of a user message.
+///
+/// It is sent as base64, read from its file while the request body streams, or from memory. An
+/// image without a media type fails with
+/// [`ErrorKind::Attachment`](crate::ErrorKind::Attachment) when the request is encoded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Image {
@@ -187,8 +250,18 @@ pub struct Image {
 }
 
 impl Image {
-    /// An image file. Nothing is read yet; the media type comes from the extension (`png`, `jpg`,
-    /// `jpeg`, `gif`, `webp`) unless [`media_type`](Self::media_type) sets it.
+    /// Creates an image from the file at `path`. Nothing is read yet: the file's size is looked
+    /// up when the request is encoded, and its bytes are read while the body streams.
+    ///
+    /// The media type comes from the extension, case aside: `png`, `jpg` or `jpeg`, `gif`, and
+    /// `webp`. Any other needs [`media_type`](Self::media_type).
+    ///
+    /// ```
+    /// use svir::Image;
+    ///
+    /// assert_eq!(Image::path("photo.JPG").media_type.as_deref(), Some("image/jpeg"));
+    /// assert_eq!(Image::path("photo.heic").media_type, None);
+    /// ```
     pub fn path(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let media_type = media_type_of(&path);
@@ -198,7 +271,15 @@ impl Image {
         }
     }
 
-    /// An image in memory.
+    /// Creates an image from bytes in memory, of the media type given, such as `image/png`.
+    ///
+    /// ```
+    /// use svir::Image;
+    ///
+    /// let png: &'static [u8] = b"\x89PNG\r\n\x1a\n";
+    /// let image = Image::bytes(png, "image/png");
+    /// assert_eq!(image.media_type.as_deref(), Some("image/png"));
+    /// ```
     pub fn bytes(data: impl Into<Bytes>, media_type: impl Into<String>) -> Self {
         Self {
             source: Source::Bytes(data.into()),
@@ -206,14 +287,25 @@ impl Image {
         }
     }
 
-    /// Sets the media type.
+    /// Sets the media type, in place of the one the file's extension gave.
+    ///
+    /// ```
+    /// use svir::Image;
+    ///
+    /// let image = Image::path("photo.heic").media_type("image/heic");
+    /// assert_eq!(image.media_type.as_deref(), Some("image/heic"));
+    /// ```
     pub fn media_type(mut self, media_type: impl Into<String>) -> Self {
         self.media_type = Some(media_type.into());
         self
     }
 }
 
-/// A text file attachment, sent as text inside the message with its name.
+/// A text file attachment, of a user message, sent as text inside the message with its name.
+///
+/// Its bytes must be UTF-8: a file that is not fails with
+/// [`ErrorKind::Attachment`](crate::ErrorKind::Attachment), when the request is encoded or while
+/// its body streams.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TextFile {
@@ -230,8 +322,17 @@ pub struct TextFile {
 }
 
 impl TextFile {
-    /// A text file. Nothing is read yet; the name is the file name unless
-    /// [`name`](Self::name) sets it.
+    /// Creates a text file from the file at `path`. Nothing is read yet: the file is measured
+    /// when the request is encoded, in one read unless [`escaped_len`](Self::escaped_len)
+    /// declares its length, and read again while the body streams.
+    ///
+    /// The name the model is told is the file name unless [`name`](Self::name) sets it.
+    ///
+    /// ```
+    /// use svir::TextFile;
+    ///
+    /// assert_eq!(TextFile::path("src/diff.patch").name, "diff.patch");
+    /// ```
     pub fn path(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let name = path
@@ -245,7 +346,14 @@ impl TextFile {
         }
     }
 
-    /// Text in memory, sent as a file with this name.
+    /// Creates a text file from text in memory, sent as a file with this name.
+    ///
+    /// ```
+    /// use svir::TextFile;
+    ///
+    /// let file = TextFile::text("notes.md", "# Notes");
+    /// assert_eq!(file.name, "notes.md");
+    /// ```
     pub fn text(name: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -254,7 +362,14 @@ impl TextFile {
         }
     }
 
-    /// Sets the name the model is told.
+    /// Sets the name the model is told, in place of the file name.
+    ///
+    /// ```
+    /// use svir::TextFile;
+    ///
+    /// let file = TextFile::path("/tmp/upload-81f2").name("report.csv");
+    /// assert_eq!(file.name, "report.csv");
+    /// ```
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
@@ -265,9 +380,19 @@ impl TextFile {
     /// was stored. The body is then built without reading the file first: its size is all that
     /// is looked up.
     ///
-    /// A length the file does not have fails with [`ErrorKind::Attachment`](crate::ErrorKind::Attachment),
-    /// when the body is built or while it streams, and so does a file that is not UTF-8: no
-    /// body goes out that disagrees with its length.
+    /// A length the file does not have fails with
+    /// [`ErrorKind::Attachment`](crate::ErrorKind::Attachment), when the body is built or while
+    /// it streams, and so does a file that is not UTF-8: no body goes out that disagrees with its
+    /// length.
+    ///
+    /// ```
+    /// use svir::TextFile;
+    /// use svir::body::escaped_len;
+    ///
+    /// let text = "line one\nline two";
+    /// let file = TextFile::text("notes.txt", text).escaped_len(escaped_len(text.as_bytes()));
+    /// assert_eq!(file.escaped_len, Some(18));
+    /// ```
     pub fn escaped_len(mut self, escaped: u64) -> Self {
         self.escaped_len = Some(escaped);
         self
@@ -275,6 +400,9 @@ impl TextFile {
 }
 
 /// The result of a tool call, as the caller's own string.
+///
+/// A [`Toolbox`](crate::Toolbox) makes one per call; the next request carries it with
+/// [`Request::tool_results`](crate::Request::tool_results).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ToolResult {
@@ -283,13 +411,21 @@ pub struct ToolResult {
     /// The result. Structured results are serialized by the caller.
     pub content: String,
     /// The call failed, and `content` says what went wrong. Each wire API tells the model as it
-    /// can: Chat Completions has no field for it, and sends `error: ` before the content.
+    /// can: the Messages API sets `is_error`, and Chat Completions and the Responses API, which
+    /// have no field for it, send `error: ` before the content.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
 }
 
 impl ToolResult {
-    /// The result of call `call_id`.
+    /// Creates the result of call `call_id`. A structured result is serialized by the caller.
+    ///
+    /// ```
+    /// use svir::ToolResult;
+    ///
+    /// let result = ToolResult::new("call-1", r#"{"celsius": 12.5}"#);
+    /// assert!(!result.is_error);
+    /// ```
     pub fn new(call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
             call_id: call_id.into(),
@@ -298,8 +434,16 @@ impl ToolResult {
         }
     }
 
-    /// The failure of call `call_id`: `message` says what went wrong, so the model can try
-    /// again or tell the user.
+    /// Creates the failure of call `call_id`: `message` says what went wrong, so the model can
+    /// try again or tell the user. Each wire API tells the model as it can; see
+    /// [`is_error`](Self::is_error).
+    ///
+    /// ```
+    /// use svir::ToolResult;
+    ///
+    /// let result = ToolResult::error("call-1", "no such city");
+    /// assert!(result.is_error);
+    /// ```
     pub fn error(call_id: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             is_error: true,

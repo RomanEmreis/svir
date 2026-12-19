@@ -6,15 +6,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, ErrorKind, FinishReason, ToolCall, ToolCallDelta};
 
-/// How strictly a response is read.
+/// How strictly a response is read, set on the client builder or a decoder.
 ///
-/// Lenient skips unknown input and tolerates inconsistent metadata. Neither mode relaxes limits,
-/// truncation, or tool-call consistency.
+/// Lenient skips unknown input and tolerates inconsistent metadata, for a caller that prefers a
+/// partial answer to an error. Neither mode relaxes limits, truncation, or tool-call
+/// consistency, nor anything else that could make the answer or a call wrong.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Mode {
-    /// Anything unknown or inconsistent is an error.
+    /// Anything unknown or inconsistent is an error: [`ErrorKind::Unsupported`] for input the
+    /// wire API does not have, [`ErrorKind::Protocol`] for input that breaks it. The default.
+    ///
+    /// An event type the Messages or Responses API adds later is skipped even here, as those
+    /// APIs ask of their clients.
     #[default]
     Strict,
     /// Unknown input is skipped and inconsistent metadata tolerated.
@@ -25,6 +30,7 @@ pub enum Mode {
 ///
 /// Servers without a reasoning parser put the model's reasoning there. Split by default, so it is
 /// not shown as the answer. Reasoning split out of these tags is never sent back to the model.
+/// A tag cut across two chunks is still found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -32,12 +38,19 @@ pub enum Think {
     /// Route it to reasoning, with [`ReasoningSource::Think`](crate::ReasoningSource::Think).
     #[default]
     Split,
-    /// Leave it in the text.
+    /// Leave it in the text, as the server sent it.
     Keep,
 }
 
 /// Bounds on one response. They apply in every mode; reaching one is
 /// [`ErrorKind::ResponseLimit`](crate::ErrorKind::ResponseLimit).
+///
+/// ```
+/// use svir::Limits;
+///
+/// let limits = Limits::default().event_bytes(1024 * 1024).tool_calls(8);
+/// assert_eq!(limits.wire_bytes, 64 * 1024 * 1024);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Limits {
@@ -61,19 +74,41 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// Sets the bytes allowed for the whole response.
+    /// Sets the bytes allowed for the whole response, as they arrive: 64 MiB by default.
+    ///
+    /// ```
+    /// use svir::Limits;
+    ///
+    /// let limits = Limits::default().wire_bytes(8 * 1024 * 1024);
+    /// assert_eq!(limits.wire_bytes, 8 * 1024 * 1024);
+    /// ```
     pub fn wire_bytes(mut self, bytes: usize) -> Self {
         self.wire_bytes = bytes;
         self
     }
 
-    /// Sets the bytes allowed for one server-sent event.
+    /// Sets the bytes allowed for one server-sent event: 256 KiB by default. A server that
+    /// sends a whole answer, or a large tool call, in one event needs more.
+    ///
+    /// ```
+    /// use svir::Limits;
+    ///
+    /// let limits = Limits::default().event_bytes(1024 * 1024);
+    /// assert_eq!(limits.event_bytes, 1024 * 1024);
+    /// ```
     pub fn event_bytes(mut self, bytes: usize) -> Self {
         self.event_bytes = bytes;
         self
     }
 
-    /// Sets the tool calls allowed in one answer.
+    /// Sets the tool calls allowed in one answer: 64 by default.
+    ///
+    /// ```
+    /// use svir::Limits;
+    ///
+    /// let limits = Limits::default().tool_calls(8);
+    /// assert_eq!(limits.tool_calls, 8);
+    /// ```
     pub fn tool_calls(mut self, calls: usize) -> Self {
         self.tool_calls = calls;
         self

@@ -58,7 +58,7 @@ pub struct Scripted {
 }
 
 impl Scripted {
-    /// A backend that plays `replies`, one per request, in order.
+    /// Creates a backend that plays `replies`, one per request, in order.
     pub fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
         Self {
             replies: Arc::new(Mutex::new(replies.into_iter().collect())),
@@ -66,23 +66,25 @@ impl Scripted {
         }
     }
 
-    /// Adds `reply` at the end of the script.
+    /// Adds `reply` at the end of the script, for a test that decides the next reply as it
+    /// goes.
     pub fn push(&self, reply: Reply) {
         lock(&self.replies).push_back(reply);
     }
 
-    /// How many replies of the script are still to be played: a refused request takes one too.
+    /// Returns how many replies of the script are still to be played: a refused request takes
+    /// one too.
     pub fn remaining(&self) -> usize {
         lock(&self.replies).len()
     }
 
-    /// The requests received so far, in order. A refused request never arrived.
+    /// Returns the requests received so far, in order. A refused request never arrived.
     pub fn requests(&self) -> Vec<Received> {
         self.shared.requests()
     }
 
-    /// How many responses the client closed before they were over: a stalled response, or one
-    /// that never got its headers, always is.
+    /// Returns how many responses the client closed before they were over: a stalled response,
+    /// or one that never got its headers, always is.
     pub fn closed(&self) -> usize {
         self.shared.closed()
     }

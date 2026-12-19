@@ -10,19 +10,11 @@ application and a model server, and nothing it does not need.
 [![Release](https://github.com/RomanEmreis/svir/actions/workflows/release.yml/badge.svg)](https://github.com/RomanEmreis/svir/actions/workflows/release.yml)
 
 > **Status**: svir is in preview. The public API may still change between `0.x` releases; what
-> changed is in the [changelog](CHANGELOG.md), and why it is the way it is in [docs/](docs/).
+> changed is in the [changelog](CHANGELOG.md).
 
-[API Docs](https://docs.rs/svir/latest/svir/) | [Examples](examples/) | [Design record](docs/)
+[Guide](https://romanemreis.github.io/svir-docs/docs/intro) | [API Docs](https://docs.rs/svir/latest/svir/) | [Examples](examples/) | [Agent Skill](https://romanemreis.github.io/svir-docs/docs/agent-skill) | [Design record](docs/README.md)
 
-## The name
-
-The Svir is the river that joins Lake Onega to Lake Ladoga; the Neva then carries that water from
-Ladoga to the Baltic. svir sits in the same family as [volga](https://github.com/RomanEmreis/volga)
-(HTTP) and [neva](https://github.com/RomanEmreis/neva) (MCP), and like its river it joins two
-bodies of water that already exist: two independent, working implementations of the same
-protocol, each strong where the other is weak.
-
-## A first look
+## Getting started
 
 ```toml
 [dependencies]
@@ -57,17 +49,13 @@ async fn main() -> Result<(), svir::Error> {
 request.
 
 The same request goes to the Anthropic Messages API through `Client::anthropic()`, once it sets
-`max_tokens`, which that API requires:
+`max_tokens`, which that API requires, and to the OpenAI Responses API through
+`Client::openai_responses(url)`, which stores nothing on the server:
 
 ```rust,ignore
 let claude = Client::anthropic().api_key_env("ANTHROPIC_API_KEY").build()?;
-let answer = claude.complete(request.max_tokens(4096)).await?;
-```
+let answer = claude.complete(request.clone().max_tokens(4096)).await?;
 
-And to the OpenAI Responses API through `Client::openai_responses(url)`, which stores nothing on
-the server and sends the encrypted reasoning of earlier answers back with them:
-
-```rust,ignore
 let openai = Client::openai_responses("https://api.openai.com")
     .api_key_env("OPENAI_API_KEY")
     .build()?;
@@ -80,8 +68,8 @@ either, an `https` URL is refused when the client is built.
 
 ## What it covers
 
-Three wire APIs, behind the same types: OpenAI-compatible Chat Completions streaming, as served by
-LM Studio, mlx-lm, llama.cpp, vLLM, and hosted endpoints, the OpenAI Responses API, and the
+Three wire APIs, behind the same types: OpenAI-compatible Chat Completions, as served by LM
+Studio, mlx-lm, llama.cpp, vLLM, and hosted endpoints; the OpenAI Responses API; and the
 Anthropic Messages API.
 
 - **Types**: messages with text, image, and file parts; tool descriptors, calls, and results; a
@@ -90,11 +78,10 @@ Anthropic Messages API.
 - **Encoder**: the request body streamed from disk, attachments included, with an exact
   `Content-Length` known before the first byte. That length is also the context estimate, with
   each image capped at what a model may charge for one.
-- **Decoder**: SSE framing, tool calls assembled across deltas, reasoning from
-  `reasoning_content`, `reasoning`, inline `<think>` tags, signed thinking blocks, or encrypted
-  reasoning items, usage,
-  errors inside the stream, and hard limits. Strict by default, lenient on request. An answer
-  keeps its blocks in order, so it goes back to the server as it came.
+- **Decoder**: SSE framing, tool calls assembled across deltas, every carrier of reasoning
+  (`reasoning_content`, `reasoning`, inline `<think>` tags, signed thinking blocks, encrypted
+  reasoning items), usage, errors inside the stream, and hard limits. Strict by default, lenient
+  on request. An answer keeps its blocks in order, so it goes back to the server as it came.
 - **Transport**: HTTP, and HTTPS through rustls with ring or aws-lc-rs, with optional Bearer
   authentication and headers of the caller's own, typed status mapping, timeouts, and
   cancellation by drop.
@@ -108,9 +95,12 @@ On top of that core, opt-in:
 - **Tools**: a `Toolbox` trait for anything that describes tools to a model and answers its
   calls, and `Tools`, a plain registry of typed handlers. No macros: tools defined for MCP with
   neva can be handed to a model through neva's side of the bridge.
-- **Testing**: a scripted model server for the application's own tests (feature `testing`), on
-  loopback or as an HTTP backend with no socket, with answers, tool calls, stalls, and errors
-  written as each wire API streams them.
+- **Testing**: a scripted model server for the application's own tests, on loopback or as an
+  HTTP backend with no socket, with answers, tool calls, stalls, and errors written as each wire
+  API streams them.
+
+Each is a Cargo feature where it brings dependencies; the
+[feature flags](https://docs.rs/svir/latest/svir/#feature-flags) say which.
 
 Not covered, on purpose: an agent loop, session history, storage, and MCP. Those belong to the
 application; svir gives it the pieces to build them.
@@ -157,23 +147,22 @@ SVIR_MODEL=<model> cargo run --example stream
 - **Testable without a model.** Recorded fixtures and a loopback server by default; live model
   tests are opt-in.
 
-## Documentation
+Why each holds, and how, is in the [design record](docs/design/README.md).
 
-- [Architecture](docs/architecture.md) -- boundaries, components, events, strictness, errors
-- [Wire protocol](docs/wire-protocol.md) -- Chat Completions facts and observed server behavior
-- [Decisions](docs/decisions.md) -- accepted, proposed, and open
-- [Roadmap](docs/roadmap.md) -- order of work and what is left to write
-- [Conformance suite](tests/conformance/README.md) -- behavior vectors as data, independent of
-  the API
-- [Agent Skill](https://romanemreis.github.io/svir-docs/docs/agent-skill) -- svir for coding agents: the API, its traps, and code
-  that compiles
+## The name
+
+The Svir is the river that joins Lake Onega to Lake Ladoga; the Neva then carries that water from
+Ladoga to the Baltic. svir sits in the same family as [volga](https://github.com/RomanEmreis/volga)
+(HTTP) and [neva](https://github.com/RomanEmreis/neva) (MCP), and like its river it joins two
+bodies of water that already exist: two independent, working implementations of the same
+protocol, each strong where the other is weak.
 
 ## Contributing
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[Code of Conduct](CODE_OF_CONDUCT.md). To report a vulnerability, follow
-[SECURITY.md](SECURITY.md) instead of opening an issue. Releases are listed in the
-[changelog](CHANGELOG.md).
+[Code of Conduct](CODE_OF_CONDUCT.md). How svir is built, tested, and designed is in
+[docs/](docs/README.md). To report a vulnerability, follow [SECURITY.md](SECURITY.md) instead of
+opening an issue.
 
 ## License
 

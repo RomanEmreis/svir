@@ -21,8 +21,9 @@ const MODEL: &str = "mock";
 /// [`Reply::anthropic`](super::Reply::anthropic), as the server of that API streams it. Each
 /// piece of text or reasoning is a delta of its own, so the client sees the pieces as given.
 ///
-/// By default the answer finishes: with [`FinishReason::ToolCalls`](crate::FinishReason) when it
-/// calls a tool, with [`FinishReason::Stop`](crate::FinishReason) otherwise.
+/// By default the answer finishes: with
+/// [`FinishReason::ToolCalls`](crate::FinishReason::ToolCalls) when it calls a tool, with
+/// [`FinishReason::Stop`](crate::FinishReason::Stop) otherwise.
 ///
 /// ```
 /// use svir::testing::Answer;
@@ -69,26 +70,51 @@ enum End {
 }
 
 impl Answer {
-    /// An answer with nothing in it yet.
+    /// Creates an answer with nothing in it yet. Written as it is, it finishes at once, with no
+    /// text.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// A piece of the answer's text.
+    /// Adds a piece of the answer's text, streamed as a delta of its own.
+    ///
+    /// ```
+    /// use svir::testing::{Answer, Reply};
+    ///
+    /// let reply = Reply::openai(&Answer::new().text("Hello").text(", world"));
+    /// # let _ = reply;
+    /// ```
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.steps.push(Step::Text(text.into()));
         self
     }
 
-    /// A piece of reasoning, as the wire API carries it: `reasoning_content` for Chat
+    /// Adds a piece of reasoning, as the wire API carries it: `reasoning_content` for Chat
     /// Completions, a reasoning item with its text for the Responses API, and a thinking block,
     /// signed `mock-signature`, for the Messages API.
+    ///
+    /// ```
+    /// use svir::testing::{Answer, Reply};
+    ///
+    /// let answer = Answer::new().reasoning("The user wants a river.").text("The Svir.");
+    /// let reply = Reply::anthropic(&answer);
+    /// # let _ = reply;
+    /// ```
     pub fn reasoning(mut self, text: impl Into<String>) -> Self {
         self.steps.push(Step::Reasoning(text.into()));
         self
     }
 
-    /// A tool call, whole: `arguments` is the JSON text the model wrote, as it wrote it.
+    /// Adds a tool call, whole: `arguments` is the JSON text the model wrote, as it wrote it.
+    /// An answer with a call finishes with
+    /// [`FinishReason::ToolCalls`](crate::FinishReason::ToolCalls) unless told otherwise.
+    ///
+    /// ```
+    /// use svir::testing::Answer;
+    ///
+    /// let answer = Answer::new().tool_call("call-1", "weather", r#"{"city":"Oslo"}"#);
+    /// # let _ = answer;
+    /// ```
     pub fn tool_call(
         mut self,
         id: impl Into<String>,
@@ -103,39 +129,76 @@ impl Answer {
         self
     }
 
-    /// A pause before what comes next: for timeouts, and for tests that watch the answer arrive.
+    /// Adds a pause before what comes next: for timeouts, and for tests that watch the answer
+    /// arrive.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use svir::testing::Answer;
+    ///
+    /// let slow = Answer::new().wait(Duration::from_secs(2)).text("Finally.");
+    /// # let _ = slow;
+    /// ```
     pub fn wait(mut self, duration: Duration) -> Self {
         self.steps.push(Step::Wait(duration));
         self
     }
 
-    /// The token counts the server reports with the answer. Without them it reports none, but
-    /// the Messages API, which always reports usage, reports zero.
+    /// Sets the token counts the server reports with the answer. Without them it reports none,
+    /// but the Messages API, which always reports usage, reports zero.
+    ///
+    /// ```
+    /// use svir::testing::Answer;
+    ///
+    /// let answer = Answer::new().text("Hi.").usage(12, 3);
+    /// # let _ = answer;
+    /// ```
     pub fn usage(mut self, input: u64, output: u64) -> Self {
         self.usage = Some((input, output));
         self
     }
 
-    /// The output limit cuts the answer off: it finishes with
-    /// [`FinishReason::Length`](crate::FinishReason), and its calls are cut calls, never to run.
+    /// Ends the answer as the output limit does: it finishes with
+    /// [`FinishReason::Length`](crate::FinishReason::Length), and its calls are cut calls, never
+    /// to run.
+    ///
+    /// ```
+    /// use svir::testing::Answer;
+    ///
+    /// let cut = Answer::new().text("The rivers are the Volga, the").length();
+    /// # let _ = cut;
+    /// ```
     pub fn length(mut self) -> Self {
         self.end = End::Length;
         self
     }
 
-    /// The server fails the answer with an error inside the stream, with this message, after
-    /// what came before. The client reads it as
-    /// [`ErrorKind::Server`](crate::ErrorKind::Server), or as
-    /// [`ErrorKind::ContextOverflow`](crate::ErrorKind::ContextOverflow) if the message tells of an
-    /// overflow.
+    /// Ends the answer with an error inside the stream, with this message, after what came
+    /// before. The client reads it as [`ErrorKind::Server`](crate::ErrorKind::Server), or as
+    /// [`ErrorKind::ContextOverflow`](crate::ErrorKind::ContextOverflow) if the message tells of
+    /// an overflow.
+    ///
+    /// ```
+    /// use svir::testing::Answer;
+    ///
+    /// let failed = Answer::new().text("Let me").error("the model crashed");
+    /// # let _ = failed;
+    /// ```
     pub fn error(mut self, message: impl Into<String>) -> Self {
         self.end = End::Error(message.into());
         self
     }
 
-    /// The answer stops short, with nothing to say it is over: the client reads it as
+    /// Ends the answer short, with nothing to say it is over: the client reads it as
     /// [`ErrorKind::TruncatedStream`](crate::ErrorKind::TruncatedStream) once the response ends.
     /// With [`Reply::stall`](super::Reply::stall), the response stays open instead.
+    ///
+    /// ```
+    /// use svir::testing::Answer;
+    ///
+    /// let short = Answer::new().text("Hel").truncated();
+    /// # let _ = short;
+    /// ```
     pub fn truncated(mut self) -> Self {
         self.end = End::Truncated;
         self
