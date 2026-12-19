@@ -5,8 +5,8 @@
 //! file, even one that ends inside a character, and the escaped length of a file can be measured
 //! before the file is sent.
 
-/// How many bytes `bytes` take once escaped into a JSON string, as svir escapes them: the length
-/// [`TextFile::escaped_len`](crate::TextFile::escaped_len) declares.
+/// Returns how many bytes `bytes` take once escaped into a JSON string, as svir escapes them:
+/// the length [`TextFile::escaped_len`](crate::TextFile::escaped_len) declares.
 ///
 /// Escaping works byte by byte, so the length of a file is the sum of the lengths of the blocks
 /// it is read in, whatever they are, even a block that ends inside a character. It does not

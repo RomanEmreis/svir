@@ -74,10 +74,11 @@ enum Wire {
     Messages,
 }
 
-/// A client for one model server.
+/// A client for one model server, speaking one wire API.
 ///
-/// Cheap to clone; clones share the connection pool and what was learned about the server, such
-/// as that it rejects optional fields.
+/// Created with [`Client::openai`], [`Client::openai_responses`], or [`Client::anthropic`], and
+/// [`ClientBuilder::build`]. Cheap to clone; clones share the connection pool and what was
+/// learned about the server, such as that it rejects optional fields.
 ///
 /// `B` is the HTTP backend: the built-in [`Hyper`] unless the builder is given another. Most code
 /// never names it and writes `Client`.
@@ -138,20 +139,28 @@ impl<B> Clone for Client<B> {
 }
 
 impl Client {
-    /// A client for an OpenAI-compatible server at `url`, which may be written with or without
-    /// `/v1`. Finish with [`build`](ClientBuilder::build).
+    /// Creates a builder for a client of an OpenAI-compatible Chat Completions server at `url`,
+    /// written with or without `/v1`: LM Studio, mlx-lm, llama.cpp, vLLM, or a hosted endpoint.
+    /// Finish with [`build`](ClientBuilder::build).
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234/v1").build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn openai(url: impl Into<String>) -> ClientBuilder {
         ClientBuilder::new(Wire::Chat, url.into())
     }
 
-    /// A client for the OpenAI Responses API at `url`, which may be written with or without
-    /// `/v1`: `https://api.openai.com` for the hosted API, which needs a `tls-ring` or
-    /// `tls-aws-lc` feature, or a local server that serves it (D57). Finish with
+    /// Creates a builder for a client of the OpenAI Responses API at `url`, written with or
+    /// without `/v1`: `https://api.openai.com` for the hosted API, which needs the `tls-ring` or
+    /// `tls-aws-lc` feature, or a local server that serves it. Finish with
     /// [`build`](ClientBuilder::build).
     ///
     /// Nothing is stored on the server: every request carries `store: false`, and the
-    /// conversation goes back whole, the encrypted reasoning of earlier answers included (D58,
-    /// D59).
+    /// conversation goes back whole, the encrypted reasoning of earlier answers included. Only
+    /// function tools are sent.
     ///
     /// ```no_run
     /// # use svir::prelude::*;
@@ -167,10 +176,13 @@ impl Client {
         ClientBuilder::new(Wire::Responses, url.into())
     }
 
-    /// A client for the Anthropic Messages API at `https://api.anthropic.com`, or elsewhere with
-    /// [`base_url`](ClientBuilder::base_url) (D50). Finish with
-    /// [`build`](ClientBuilder::build). The hosted API needs HTTPS: a `tls-ring` or
-    /// `tls-aws-lc` feature.
+    /// Creates a builder for a client of the Anthropic Messages API at
+    /// `https://api.anthropic.com`, or elsewhere with [`base_url`](ClientBuilder::base_url).
+    /// Finish with [`build`](ClientBuilder::build). The hosted API needs HTTPS: the `tls-ring`
+    /// or `tls-aws-lc` feature.
+    ///
+    /// The Messages API needs [`Request::max_tokens`] in every request; one without it fails
+    /// with [`ErrorKind::Unsupported`] before it is sent.
     ///
     /// ```no_run
     /// # use svir::prelude::*;
@@ -210,9 +222,41 @@ impl ClientBuilder {
 }
 
 impl<B: Backend> Client<B> {
-    /// Sends `request` and returns the answer as a stream of events.
+    /// Sends `request` through the client's layers and returns the answer as a stream of events,
+    /// once the response has started: text, reasoning, and pieces of tool calls as they arrive,
+    /// then [`Event::Completed`](crate::Event::Completed) with the whole answer.
     ///
     /// Dropping the stream cancels the request and closes the connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails before the answer starts when the request cannot be sent or the server refuses it:
+    /// [`ErrorKind::Transport`] for a server that cannot be reached, a kind by the status for a
+    /// response that is not a success ([`ErrorKind::Authentication`] for 401,
+    /// [`ErrorKind::RateLimited`] for 429, ...), [`ErrorKind::ContextOverflow`] for a request
+    /// that does not fit the [`context_tokens`](ClientBuilder::context_tokens) set, and
+    /// [`ErrorKind::Unsupported`] or [`ErrorKind::Attachment`] for a part that cannot be sent.
+    /// A failure once the answer has started is the last item of the stream.
+    ///
+    /// ```no_run
+    /// use svir::prelude::*;
+    ///
+    /// # async fn run() -> Result<(), svir::Error> {
+    /// let client = Client::openai("http://127.0.0.1:1234").build()?;
+    /// let request = Request::new("qwen3-27b").user("Why do rivers meander?");
+    ///
+    /// let mut stream = client.stream(&request).await?;
+    /// while let Some(event) = stream.next().await {
+    ///     match event? {
+    ///         Event::Reasoning(reasoning) => eprint!("{}", reasoning.text),
+    ///         Event::Text(piece) => print!("{piece}"),
+    ///         Event::Completed(done) => println!("\n{:?}", done.usage),
+    ///         _ => {}
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn stream(&self, request: impl Borrow<Request>) -> Result<EventStream<B>, Error> {
         if self.inner.layers.is_empty() {
             return self.direct(request.borrow()).await;
@@ -261,7 +305,27 @@ impl<B: Backend> Client<B> {
         Ok(EventStream::new(bytes, decoder))
     }
 
-    /// Sends `request` and returns the whole answer.
+    /// Sends `request` through the client's layers and returns the whole answer: the
+    /// [`stream`](Self::stream), read to its end.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`stream`](Self::stream) does, and with the failure that ends the stream: the
+    /// server's own error inside it ([`ErrorKind::Server`]), a stream that ends before the
+    /// answer does ([`ErrorKind::TruncatedStream`]), or one that breaks the protocol
+    /// ([`ErrorKind::Protocol`]).
+    ///
+    /// ```no_run
+    /// use svir::prelude::*;
+    ///
+    /// # async fn run() -> Result<(), svir::Error> {
+    /// let client = Client::openai("http://127.0.0.1:1234").build()?;
+    /// let done = client.complete(Request::new("qwen3-27b").user("Name a river.")).await?;
+    ///
+    /// println!("{} ({:?})", done.text, done.finish);
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn complete(&self, request: impl Borrow<Request>) -> Result<Completion, Error> {
         self.stream(request).await?.completion().await
     }
@@ -271,12 +335,56 @@ impl<B: Backend> Client<B> {
     /// with the decoder of the client's wire API, such as
     /// [`openai::chat::Decoder`](crate::openai::chat::Decoder). Layers work on events, so they
     /// do not apply here.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`stream`](Self::stream) does before the answer starts, and with
+    /// [`ErrorKind::Unsupported`] for a success that is not an event stream.
+    ///
+    /// ```no_run
+    /// use svir::openai::chat::Decoder;
+    /// use svir::prelude::*;
+    ///
+    /// # async fn run(client: Client, request: Request) -> Result<(), svir::Error> {
+    /// let mut raw = client.send(&request).await?;
+    /// let mut decoder = Decoder::lenient();
+    /// while let Some(bytes) = raw.next().await {
+    ///     let bytes = bytes?;
+    ///     // Pass `bytes` on unchanged here, then read them on the way past.
+    ///     for event in decoder.push(&bytes) {
+    ///         if let Event::Text(piece) = event? {
+    ///             print!("{piece}");
+    ///         }
+    ///     }
+    /// }
+    /// decoder.finish()?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn send(&self, request: impl Borrow<Request>) -> Result<RawStream<B>, Error> {
         self.open(request.borrow()).await
     }
 
-    /// Lists the models the server reports, unfiltered: every page of them, from the Messages
-    /// API (D50). The OpenAI APIs list them on one page.
+    /// Lists the models the server reports, unfiltered: every page of them from the Messages
+    /// API, which pages its listing, and the one page of the OpenAI APIs. The listing does not
+    /// pass through layers.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`stream`](Self::stream) does for a server that cannot be reached or a status
+    /// that is not a success, and with [`ErrorKind::Protocol`] for a listing that is not one.
+    ///
+    /// ```no_run
+    /// use svir::Client;
+    ///
+    /// # async fn run() -> Result<(), svir::Error> {
+    /// let client = Client::openai("http://127.0.0.1:1234").build()?;
+    /// for model in client.list_models().await? {
+    ///     println!("{} {}", model.id, model.name.unwrap_or_default());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     pub async fn list_models(&self) -> Result<Vec<Model>, Error> {
         let inner = &self.inner;
         if inner.wire != Wire::Messages {
@@ -490,8 +598,22 @@ impl<B> fmt::Debug for Client<B> {
     }
 }
 
-/// Builds a [`Client`]. Created by [`Client::openai`], [`Client::openai_responses`], or
+/// A builder for a [`Client`], created by [`Client::openai`], [`Client::openai_responses`], or
 /// [`Client::anthropic`].
+///
+/// Every setting has a default; [`build`](Self::build) validates them and makes the client.
+///
+/// ```
+/// use std::time::Duration;
+/// use svir::Client;
+///
+/// let client = Client::openai("http://127.0.0.1:1234")
+///     .api_key("lm-studio")
+///     .context_tokens(32_768)
+///     .idle_timeout(Duration::from_secs(60))
+///     .build()?;
+/// # Ok::<(), svir::Error>(())
+/// ```
 #[must_use = "a builder does nothing until `build` is called"]
 pub struct ClientBuilder<B = Hyper> {
     wire: Wire,
@@ -529,20 +651,58 @@ enum Key {
 }
 
 impl<B> ClientBuilder<B> {
-    /// Sends `key` as a Bearer token.
+    /// Sets the API key, sent as a Bearer token in `authorization` with every request. No key
+    /// is sent by default.
+    ///
+    /// Surrounding whitespace is dropped. The key is never shown: not in `Debug`, errors, or
+    /// events. A key that is empty, or holds whitespace or a control character inside, is
+    /// [`ErrorKind::Config`] when the client is built.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").api_key("lm-studio").build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn api_key(mut self, key: impl Into<String>) -> Self {
         self.key = Key::Value(key.into());
         self
     }
 
-    /// Reads the API key from environment variable `name` when the client is built.
+    /// Reads the API key from the environment variable `name` when the client is built, and
+    /// sends it as [`api_key`](Self::api_key) does. svir reads no variable unless told to.
+    ///
+    /// A variable that is not set, or not text, is [`ErrorKind::Config`] when the client is
+    /// built; the error names the variable, never its value.
+    ///
+    /// ```no_run
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("https://api.openai.com")
+    ///     .api_key_env("OPENAI_API_KEY")
+    ///     .build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn api_key_env(mut self, name: impl Into<String>) -> Self {
         self.key = Key::Env(name.into());
         self
     }
 
-    /// Reads the API key from a file when the client is built. The file holds the key and
-    /// nothing else; surrounding whitespace is dropped.
+    /// Reads the API key from the file at `path` when the client is built, and sends it as
+    /// [`api_key`](Self::api_key) does: for a key mounted as a secret. The file holds the key
+    /// and nothing else; surrounding whitespace is dropped.
+    ///
+    /// A file that cannot be read, or holds more than 4 KiB, is [`ErrorKind::Config`] when the
+    /// client is built.
+    ///
+    /// ```no_run
+    /// use svir::Client;
+    ///
+    /// let client = Client::anthropic()
+    ///     .api_key_file("/run/secrets/anthropic-key")
+    ///     .build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn api_key_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.key = Key::File(path.into());
         self
@@ -553,11 +713,15 @@ impl<B> ClientBuilder<B> {
     /// Setting a name again replaces the earlier value; names are not case-sensitive.
     ///
     /// The value may be a credential, so it is withheld wherever the client or its requests are
-    /// shown. A name that is not a valid header name, a value with a line break or another
-    /// control character, and the headers svir writes itself (`authorization`, `content-type`,
-    /// `content-length`, `accept`, `host`, `transfer-encoding`, `connection`) are
-    /// [`ErrorKind::Config`] when the client is built. The API key goes through
-    /// [`api_key`](Self::api_key).
+    /// shown. These are [`ErrorKind::Config`] when the client is built:
+    ///
+    /// - a name that is not a valid header name;
+    /// - a value with a line break or another control character, or text that is not ASCII;
+    /// - a header svir writes itself, or that frames the request: `authorization`,
+    ///   `content-type`, `content-length`, `accept`, `host`, `transfer-encoding`, `connection`,
+    ///   and `anthropic-version`.
+    ///
+    /// The API key goes through [`api_key`](Self::api_key).
     ///
     /// ```no_run
     /// # use svir::prelude::*;
@@ -574,66 +738,152 @@ impl<B> ClientBuilder<B> {
         self
     }
 
-    /// Sets where the server is, with or without `/v1`: for the Messages API, a server other than
-    /// the hosted one, such as a local server with a Messages endpoint.
+    /// Sets where the server is, with or without `/v1`, in place of the URL the builder was
+    /// created with: for the Messages API, a server other than the hosted one, such as a local
+    /// server with a Messages endpoint.
+    ///
+    /// A URL with credentials, a query, or a fragment is [`ErrorKind::Config`] when the client
+    /// is built, and so is one that is not `http` or `https`.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let local = Client::anthropic().base_url("http://127.0.0.1:1234").build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.url = url.into();
         self
     }
 
     /// Allows plain HTTP to a host that is not loopback, for a model server on a trusted network.
+    ///
+    /// Without it, plain HTTP goes only to loopback, `localhost` or an address such as
+    /// `127.0.0.1` or `[::1]`, and an `http` URL to any other host is [`ErrorKind::Config`] when
+    /// the client is built.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://192.168.1.50:8080").allow_http().build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn allow_http(mut self) -> Self {
         self.allow_http = true;
         self
     }
 
-    /// Whether to ask for token usage when a request does not say. On by default; a server that
-    /// rejects the field is detected once and remembered, unless
-    /// [`lean_retry`](Self::lean_retry) is off.
+    /// Sets whether to ask a Chat Completions server for token usage, with
+    /// `stream_options.include_usage`, when a request does not say. On by default; a server
+    /// that rejects the field is detected once and remembered, unless
+    /// [`lean_retry`](Self::lean_retry) is off. The Messages and Responses APIs report usage
+    /// unasked.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").include_usage(false).build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn include_usage(mut self, include: bool) -> Self {
         self.include_usage = include;
         self
     }
 
-    /// Whether a 400 or 422 to a request with optional fields, `reasoning_effort` and
-    /// `stream_options`, is retried once without them. On by default; a retry that succeeds
-    /// leaves them out of every later request too.
+    /// Sets whether a 400 or 422 from a Chat Completions server, to a request with optional
+    /// fields, `reasoning_effort` and `stream_options`, is retried once without them. On by
+    /// default; a retry that succeeds leaves them out of every later request too. What the
+    /// answer must meet, the tool choice and the response format, is never left out, and a
+    /// rejection that says the request does not fit or was filtered is not retried.
     ///
     /// Turned off, the rejection is the call's error, [`ErrorKind::Unsupported`] with the
     /// server's message, and the next request carries the fields again: for a caller that
-    /// keeps the settings it asked with, or counts its own attempts.
+    /// keeps the settings it asked with, or counts its own attempts. The Messages and Responses
+    /// APIs have no such retry: their requests carry only what was set.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").lean_retry(false).build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn lean_retry(mut self, retry: bool) -> Self {
         self.lean_retry = retry;
         self
     }
 
-    /// Sets how strictly responses are read. Strict by default.
+    /// Sets how strictly responses are read: [`Mode::Strict`] by default, where anything
+    /// unknown or inconsistent is an error.
+    ///
+    /// ```
+    /// use svir::{Client, Mode};
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").mode(Mode::Lenient).build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
         self
     }
 
-    /// Reads responses leniently: unknown input is skipped.
+    /// Reads responses leniently, as [`Mode::Lenient`]: unknown input is skipped and
+    /// inconsistent metadata tolerated. Limits, truncation, and the consistency of tool calls
+    /// hold all the same.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").lenient().build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn lenient(self) -> Self {
         self.mode(Mode::Lenient)
     }
 
-    /// Sets the bounds on one response.
+    /// Sets the bounds on one response: its bytes, the bytes of one event, and its tool calls.
+    /// Reaching one fails the response with [`ErrorKind::ResponseLimit`]. The defaults are
+    /// those of [`Limits::default`].
+    ///
+    /// ```
+    /// use svir::{Client, Limits};
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234")
+    ///     .limits(Limits::default().tool_calls(8))
+    ///     .build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
         self
     }
 
-    /// Sets what to do with `<think>` tags in the answer text.
+    /// Sets what to do with `<think>` tags in the answer text: [`Think::Split`] by default, which
+    /// reads them as reasoning.
+    ///
+    /// ```
+    /// use svir::{Client, Think};
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").think(Think::Keep).build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn think(mut self, think: Think) -> Self {
         self.think = think;
         self
     }
 
-    /// Sets the model's context size, so a request that cannot fit fails before it is sent.
+    /// Sets the model's context size, so a request that cannot fit fails before it is sent,
+    /// with [`ErrorKind::ContextOverflow`]. Unset by default: every request is sent.
     ///
     /// The request is measured by its body length in bytes, which never underestimates text,
-    /// with each image counted as no more than [`image_tokens`](Self::image_tokens).
+    /// with each image counted as no more than [`image_tokens`](Self::image_tokens). The
+    /// measure plus [`Request::max_tokens`] must fit, and `max_tokens` must not be 0.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").context_tokens(32_768).build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn context_tokens(mut self, tokens: u64) -> Self {
         self.context = Some(tokens);
         self
@@ -642,26 +892,71 @@ impl<B> ClientBuilder<B> {
     /// Sets the most one image counts for when a request is measured against
     /// [`context_tokens`](Self::context_tokens): its base64 length, but no more than this many
     /// tokens. 16384 by default, the most the common vision encoders make of one image at their
-    /// default settings; hosted APIs charge far less.
+    /// default settings; hosted APIs charge far less. Without `context_tokens` it has no effect.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::anthropic()
+    ///     .base_url("http://127.0.0.1:1234")
+    ///     .context_tokens(200_000)
+    ///     .image_tokens(1_600)
+    ///     .build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn image_tokens(mut self, tokens: u64) -> Self {
         self.image_tokens = Some(tokens);
         self
     }
 
-    /// Sets how long connecting may take. 10 seconds by default.
+    /// Sets how long opening a connection to the server may take: 10 seconds by default. A
+    /// connection that takes longer fails with [`ErrorKind::Timeout`], and the request never
+    /// reached the server. A backend given with [`http`](Self::http) keeps its own.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234")
+    ///     .connect_timeout(Duration::from_secs(3))
+    ///     .build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
     }
 
-    /// Sets how long the server may send nothing, before the response and between its pieces.
-    /// 5 minutes by default.
+    /// Sets how long the server may send nothing, before the response and between its pieces:
+    /// 5 minutes by default, which a local model may need over a long prompt before its first
+    /// token. A server silent for longer fails the call with [`ErrorKind::Timeout`].
+    ///
+    /// Limits on the time to the first token or to the whole answer are layers:
+    /// [`Timeout`](crate::layer::Timeout).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234")
+    ///     .idle_timeout(Duration::from_secs(30))
+    ///     .build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn idle_timeout(mut self, timeout: Duration) -> Self {
         self.idle_timeout = Some(timeout);
         self
     }
 
-    /// Waits for the server as long as it takes.
+    /// Waits for the server as long as it takes: no idle timeout, before the response or
+    /// during it.
+    ///
+    /// ```
+    /// use svir::Client;
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").no_idle_timeout().build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn no_idle_timeout(mut self) -> Self {
         self.idle_timeout = None;
         self
@@ -670,7 +965,28 @@ impl<B> ClientBuilder<B> {
     /// Uses `backend` for HTTP instead of the built-in one: for a proxy, client certificates, or
     /// other roots. [`connect_timeout`](Self::connect_timeout) then does not apply.
     ///
-    /// Call it before adding layers: a layer is tied to the backend it was added for.
+    /// Call it before adding layers: a layer is tied to the backend it was added for, so a
+    /// builder that had layers before is [`ErrorKind::Config`] when the client is built.
+    ///
+    /// ```
+    /// use svir::http::{Backend, BoxBody, HttpRequest, HttpResponse};
+    /// use svir::{Client, Error};
+    ///
+    /// struct Mine;
+    ///
+    /// impl Backend for Mine {
+    ///     type Body = BoxBody;
+    ///
+    ///     async fn send(&self, request: HttpRequest) -> Result<HttpResponse<BoxBody>, Error> {
+    ///         // Send `request` through a proxy, with client certificates, or other roots.
+    ///         # let _ = request;
+    ///         # unimplemented!()
+    ///     }
+    /// }
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234").http(Mine).build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn http<C: Backend>(self, backend: C) -> ClientBuilder<C> {
         let misuse = if self.layers.is_empty() {
             self.misuse
@@ -699,10 +1015,23 @@ impl<B> ClientBuilder<B> {
         }
     }
 
-    /// Validates the configuration and builds the client.
+    /// Validates the configuration and builds the client. Nothing is sent yet: the first
+    /// connection is made by the first request.
     ///
-    /// Fails with [`ErrorKind::Config`] for a URL that is not acceptable, an API key that
-    /// cannot be read, or a header that cannot be sent.
+    /// # Errors
+    ///
+    /// Fails with [`ErrorKind::Config`] for a URL that is not acceptable (one with credentials,
+    /// a query, or a fragment; plain HTTP to a host that is not loopback without
+    /// [`allow_http`](Self::allow_http); `https` without the `tls-ring` or `tls-aws-lc`
+    /// feature), an API key that cannot be read, a header that cannot be sent, or
+    /// [`http`](Self::http) called after layers were added.
+    ///
+    /// ```
+    /// use svir::{Client, ErrorKind};
+    ///
+    /// let error = Client::openai("http://example.com").build().unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::Config);
+    /// ```
     pub fn build(self) -> Result<Client<B>, Error> {
         if let Some(misuse) = self.misuse {
             return Err(config(misuse));
@@ -748,15 +1077,28 @@ impl<B> ClientBuilder<B> {
 }
 
 impl<B: Backend> ClientBuilder<B> {
-    /// Adds a layer around every call. The first layer added is the outermost: it sees the
+    /// Adds a layer around every call made with [`stream`](Client::stream) or
+    /// [`complete`](Client::complete). The first layer added is the outermost: it sees the
     /// request first and the answer last.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use svir::Client;
+    /// use svir::layer::{Retry, Timeout};
+    ///
+    /// let client = Client::openai("http://127.0.0.1:1234")
+    ///     .layer(Retry::connect(3))
+    ///     .layer(Timeout::first_token(Duration::from_secs(120)))
+    ///     .build()?;
+    /// # Ok::<(), svir::Error>(())
+    /// ```
     pub fn layer(mut self, layer: impl Layer<B>) -> Self {
         self.layers.push(Box::new(layer));
         self
     }
 
-    /// Adds a closure as a layer. It gets the request and the rest of the stack, and returns the
-    /// answer:
+    /// Adds a closure as a layer, as [`layer`](Self::layer) does. It gets the request and the
+    /// rest of the stack, and returns the answer:
     ///
     /// ```no_run
     /// # use svir::prelude::*;

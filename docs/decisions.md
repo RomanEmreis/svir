@@ -32,7 +32,7 @@ consumer switches over when convenient, keeping its own tests green.
 Strictness is a decoder policy, not two decoders. Strict (unknown means error) is the default,
 with generous limits. Lenient (unknown means skip) is an explicit opt-in, for example for a chat
 UI that prefers a partial answer to an error. The byte, event, and tool-call limits are on in both
-modes; only their values change. See [architecture.md](architecture.md#44-strict-and-lenient).
+modes; only their values change. See [Decoder](design/decoder.md#strict-and-lenient).
 
 ### D4. The core is a Stream of events
 
@@ -51,7 +51,7 @@ apart from the executable ones (D47).
 
 An engine that journals intent before effects and never repeats an effect with an unknown outcome
 must not have to compete with a simpler loop in the library it depends on. Feeding tool results
-back is a few lines of caller code (see [architecture.md](architecture.md#51-four-levels)). A
+back is a few lines of caller code (see [The API](design/api.md#four-levels)). A
 small optional loop helper may be reconsidered later (O9).
 
 ### D7. MCP stays outside
@@ -87,11 +87,11 @@ turned off (D48).
 ### D12. A typed error taxonomy
 
 Errors are typed kinds with a `retryable` flag and an optional retry delay. See
-[architecture.md](architecture.md#48-errors).
+[Errors](design/errors.md).
 
 ### D13. The API
 
-Resolves O1. Shown whole in [architecture.md](architecture.md#5-api-and-composition).
+Resolves O1. Shown whole in [The API](design/api.md).
 
 **Client.** One `Client` type, not generic over the wire API, so the API can be chosen from
 configuration at run time. It is generic over the HTTP backend, `Client<B = Hyper>` (D27): with

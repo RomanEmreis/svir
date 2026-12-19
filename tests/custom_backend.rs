@@ -67,7 +67,8 @@ impl Backend for Canned {
 #[tokio::test]
 async fn a_custom_backend_carries_the_whole_exchange() {
     let backend = Canned::default();
-    // The backend decides how to reach the host, so plain HTTP is for it to refuse or allow.
+    // The URL is checked whatever the backend: plain HTTP to a host that is not loopback needs
+    // `allow_http`, as with the built-in one.
     let client: Client<Canned> = Client::openai("http://models.internal:8080/v1")
         .allow_http()
         .api_key("secret-key")

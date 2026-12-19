@@ -45,9 +45,32 @@ const BACKOFF_LIMIT: Duration = Duration::from_secs(30);
 /// Middleware around a call.
 ///
 /// An implementation usually passes the request, changed or not, to `next`, and then looks at
-/// the result, or shapes the stream with [`EventStream::inspect`] and its deadlines.
+/// the result, or shapes the stream with [`EventStream::inspect`] and its deadlines. It is added
+/// with [`ClientBuilder::layer`](crate::ClientBuilder::layer); a closure does as well, with
+/// [`ClientBuilder::wrap`](crate::ClientBuilder::wrap).
+///
+/// ```
+/// use svir::layer::{Layer, Next};
+/// use svir::prelude::*;
+///
+/// /// Sends every request at a low temperature, unless it sets its own.
+/// struct Steady;
+///
+/// impl Layer for Steady {
+///     async fn call(&self, mut request: Request, next: Next) -> Result<EventStream, Error> {
+///         if request.temperature.is_none() {
+///             request = request.temperature(0.2);
+///         }
+///         next.run(request).await
+///     }
+/// }
+///
+/// let client = Client::openai("http://127.0.0.1:1234").layer(Steady).build()?;
+/// # Ok::<(), svir::Error>(())
+/// ```
 pub trait Layer<B: Backend = Hyper>: Send + Sync + 'static {
-    /// Handles `request`.
+    /// Handles `request`: passes it on with [`Next::run`], or answers it without, and returns
+    /// the answer.
     fn call(
         &self,
         request: Request,
@@ -66,7 +89,8 @@ impl<B: Backend> Next<B> {
         Self { client, index }
     }
 
-    /// Passes `request` on and returns the answer.
+    /// Passes `request` on to the rest of the stack and returns the answer, once the response
+    /// has started. A `Next` can be cloned to try the request again.
     pub async fn run(self, request: Request) -> Result<EventStream<B>, Error> {
         self.client.run_from(self.index, request).await
     }
@@ -128,7 +152,18 @@ where
 ///
 /// Once the answer has started, nothing is retried: the caller would see the same text twice.
 /// A retry waits as long as the server asked (`Retry-After`), or else 500 ms, doubling each
-/// time, and never more than 30 seconds.
+/// time, and never more than 30 seconds. The last attempt's failure is the call's.
+///
+/// ```
+/// use std::time::Duration;
+/// use svir::Client;
+/// use svir::layer::Retry;
+///
+/// let client = Client::openai("http://127.0.0.1:1234")
+///     .layer(Retry::transient(3).backoff(Duration::from_secs(1)))
+///     .build()?;
+/// # Ok::<(), svir::Error>(())
+/// ```
 #[derive(Debug, Clone)]
 pub struct Retry {
     retries: u32,
@@ -137,8 +172,9 @@ pub struct Retry {
 }
 
 impl Retry {
-    /// Retries, up to `retries` times, a call whose request never reached the server: a
-    /// connection that was refused or timed out. Always safe.
+    /// Creates a layer that retries, up to `retries` times, a call whose request never reached
+    /// the server: a connection that was refused or timed out
+    /// ([`Error::is_unsent`](crate::Error::is_unsent)). Always safe.
     pub fn connect(retries: u32) -> Self {
         Self {
             retries,
@@ -147,8 +183,10 @@ impl Retry {
         }
     }
 
-    /// Retries, up to `retries` times, any failure that may pass: a connection that could not be
-    /// made, a timeout, a rate limit, a server error.
+    /// Creates a layer that retries, up to `retries` times, any failure that may pass, as
+    /// [`Error::is_retryable`](crate::Error::is_retryable) says: a connection that could not be
+    /// made or broke, a timeout, a rate limit, or a server that failed transiently (HTTP 500,
+    /// 502, 503, 529). An error the server reported inside the stream is not retried.
     pub fn transient(retries: u32) -> Self {
         Self {
             transient: true,
@@ -156,7 +194,8 @@ impl Retry {
         }
     }
 
-    /// Sets the wait before the first retry. It doubles after each one.
+    /// Sets the wait before the first retry, 500 ms by default. It doubles after each one, up
+    /// to 30 seconds; a `Retry-After` from the server takes its place.
     pub fn backoff(mut self, initial: Duration) -> Self {
         self.backoff = initial;
         self
@@ -188,6 +227,22 @@ impl<B: Backend> Layer<B> for Retry {
 }
 
 /// Fails a call that takes too long with [`ErrorKind::Timeout`].
+///
+/// The client's idle timeout covers a server that goes silent; these cover an answer that keeps
+/// coming but takes too long. Each limit counts from the call, the time to the response's
+/// headers included.
+///
+/// ```
+/// use std::time::Duration;
+/// use svir::Client;
+/// use svir::layer::Timeout;
+///
+/// let client = Client::openai("http://127.0.0.1:1234")
+///     .layer(Timeout::first_token(Duration::from_secs(120)))
+///     .layer(Timeout::total(Duration::from_secs(600)))
+///     .build()?;
+/// # Ok::<(), svir::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Timeout {
     limit: Duration,
@@ -202,8 +257,8 @@ enum Limited {
 }
 
 impl Timeout {
-    /// At most `limit` from the call to the first of the answer: text, reasoning, or a piece of
-    /// a tool call.
+    /// Creates a layer that allows at most `limit` from the call to the first of the answer:
+    /// text, reasoning, or a piece of a tool call.
     pub fn first_token(limit: Duration) -> Self {
         Self {
             limit,
@@ -211,7 +266,9 @@ impl Timeout {
         }
     }
 
-    /// At most `limit` of silence from the server, before the answer and during it.
+    /// Creates a layer that allows at most `limit` of silence from the server, before the
+    /// answer and during it: for a call that needs less than the client's idle timeout. A
+    /// higher limit than the client's has no effect.
     pub fn idle(limit: Duration) -> Self {
         Self {
             limit,
@@ -219,7 +276,7 @@ impl Timeout {
         }
     }
 
-    /// At most `limit` from the call to the complete answer.
+    /// Creates a layer that allows at most `limit` from the call to the complete answer.
     pub fn total(limit: Duration) -> Self {
         Self {
             limit,
@@ -245,9 +302,21 @@ impl<B: Backend> Layer<B> for Timeout {
     }
 }
 
-/// Reports each call through `tracing`: the model and the number of messages going in; how long
-/// the response took to start, how the answer finished, its token counts, and any failure coming
-/// back. It never records text, reasoning, tool arguments, or the server's messages.
+/// Reports each call through `tracing` (feature `tracing`): the model and the number of messages
+/// going in; how long the response took to start, how the answer finished, its token counts, and
+/// any failure coming back. It never records text, reasoning, tool arguments, or the server's
+/// messages.
+///
+/// A call is reported at `debug` as it starts, a complete answer at `info`, and a failure at
+/// `warn`.
+///
+/// ```
+/// use svir::Client;
+/// use svir::layer::Trace;
+///
+/// let client = Client::openai("http://127.0.0.1:1234").layer(Trace).build()?;
+/// # Ok::<(), svir::Error>(())
+/// ```
 #[cfg(feature = "tracing")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Trace;

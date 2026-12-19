@@ -10,48 +10,63 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// The longest server message kept, in bytes. Longer ones are cut on a character boundary.
 const SERVER_MESSAGE_LIMIT: usize = 4096;
 
-/// What went wrong, in terms a caller can act on.
+/// What went wrong, in terms a caller can act on, whatever the server.
 ///
-/// [`is_retryable`](Self::is_retryable) says whether trying the same request again can succeed.
+/// [`is_retryable`](Self::is_retryable) says whether trying the same request again can succeed:
+/// `Transport`, `Timeout`, `RateLimited`, and `TruncatedStream` are; the others need a change
+/// first.
+///
+/// ```
+/// use svir::ErrorKind;
+///
+/// assert!(ErrorKind::RateLimited.is_retryable());
+/// assert!(!ErrorKind::ContextOverflow.is_retryable());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// The model server could not be reached, or failed transiently (HTTP 500, 502, 503).
+    /// The model server could not be reached, or failed transiently (HTTP 500, 502, 503, and
+    /// the Messages API's 529).
     Transport,
     /// The model server did not answer in time (a client timeout, HTTP 408, 504).
     Timeout,
     /// The model server is rate limiting requests (HTTP 429).
     RateLimited,
-    /// The stream ended before the answer was complete.
+    /// The stream ended before the answer was complete: the connection closed, or the stream
+    /// stopped short of its end.
     TruncatedStream,
     /// The model server refused the credentials (HTTP 401, 403).
     Authentication,
-    /// The request does not fit in the model's context.
+    /// The request does not fit in the model's context: the server said so, in a rejection or
+    /// inside the stream, or the client's own admission check found it before sending.
     ContextOverflow,
     /// The model server's content filter blocked the prompt. It is not retryable: the prompt has
     /// to change. An answer the filter stopped is not an error but
     /// [`FinishReason::ContentFilter`](crate::FinishReason::ContentFilter).
     ContentFilter,
-    /// The model server sent a malformed or inconsistent response.
+    /// The model server sent a malformed or inconsistent response, such as tool calls that
+    /// share an ID or a stream that is not valid for its wire API.
     Protocol,
     /// The model server reported a failure of its own while answering: an error inside the
     /// stream. Whether it will pass is not known, so it is not retryable.
     Server,
-    /// The request or the response uses something svir cannot represent.
+    /// The request or the response uses something svir cannot represent: a part a message's
+    /// role cannot carry, a setting a wire API has no form for, input unknown in strict mode, a
+    /// success that is not an event stream, or a status svir does not map, such as 404.
     Unsupported,
-    /// The response exceeded a configured limit.
+    /// The response exceeded a configured limit, of [`Limits`](crate::Limits).
     ResponseLimit,
     /// An attachment could not be sent: its file could not be read or changed after the body
     /// was built, a text file is not UTF-8 or not the escaped length it declares, or an image
     /// has no media type. The detail says which, and [`Error::part`] which attachment.
     Attachment,
-    /// The client configuration is invalid: the URL, or the source of the API key.
+    /// The client configuration is invalid: the URL, the source of the API key, or a header.
     Config,
 }
 
 impl ErrorKind {
-    /// Whether trying the same request again can succeed.
+    /// Returns whether trying the same request again can succeed.
     pub const fn is_retryable(self) -> bool {
         matches!(
             self,
@@ -83,6 +98,23 @@ impl ErrorKind {
 /// It never carries credentials, request URLs, or headers. The server's own message, when there
 /// is one, is available through [`server_message`](Self::server_message) and left out of
 /// `Display` and `Debug`, so it cannot reach a log or a journal by accident.
+///
+/// A caller acts on its [`kind`](Self::kind); `Display` is the kind's description, and the
+/// detail after it.
+///
+/// ```
+/// use std::time::Duration;
+/// use svir::{Error, ErrorKind};
+///
+/// let error = Error::new(ErrorKind::RateLimited)
+///     .with_status(429)
+///     .with_retry_after(Duration::from_secs(2))
+///     .with_server_message("Slow down.");
+///
+/// assert!(error.is_retryable());
+/// assert_eq!(error.to_string(), "the model server is rate limiting requests");
+/// assert!(!format!("{error:?}").contains("Slow down."));
+/// ```
 pub struct Error {
     kind: ErrorKind,
     detail: Option<Cow<'static, str>>,
@@ -98,7 +130,8 @@ pub struct Error {
 }
 
 impl Error {
-    /// An error of this kind.
+    /// Creates an error of this kind, with nothing else: for a layer, a tool set, or a backend
+    /// of the caller's own.
     pub fn new(kind: ErrorKind) -> Self {
         Self {
             kind,
@@ -167,25 +200,25 @@ impl Error {
         self
     }
 
-    /// What went wrong.
+    /// Returns what went wrong.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
-    /// Whether trying the same request again can succeed.
+    /// Returns whether trying the same request again can succeed, by the error's kind.
     pub fn is_retryable(&self) -> bool {
         self.kind.is_retryable()
     }
 
-    /// Whether the request never reached the server: the connection could not be made. Such a
-    /// request can always be sent again.
+    /// Returns whether the request never reached the server: the connection could not be
+    /// made. Such a request can always be sent again.
     pub fn is_unsent(&self) -> bool {
         self.unsent
     }
 
-    /// The HTTP status of the response, when the failure is one: the server answered with a status
-    /// that is not a success. `None` for everything else, including a failure inside a stream that
-    /// began with `200`.
+    /// Returns the HTTP status of the response, when the failure is one: the server answered
+    /// with a status that is not a success. `None` for everything else, including a failure
+    /// inside a stream that began with `200`.
     ///
     /// For a proxy that passes the upstream status on. Everything else should act on
     /// [`kind`](Self::kind), which means the same whatever the server.
@@ -193,23 +226,27 @@ impl Error {
         self.status
     }
 
-    /// How long the server asked to wait before trying again, if it said.
+    /// Returns how long the server asked to wait before trying again, if it said, with
+    /// `Retry-After`: at most 30 seconds.
     pub fn retry_after(&self) -> Option<Duration> {
         self.retry_after
     }
 
-    /// The server's own message, if it sent one: for showing to a person, not for logging.
+    /// Returns the server's own message, if it sent one, cut to 4 KiB: for showing to a person,
+    /// not for logging.
     pub fn server_message(&self) -> Option<&str> {
         self.server_message.as_deref()
     }
 
-    /// The description added with [`with_detail`](Self::with_detail), if any.
+    /// Returns the description added with [`with_detail`](Self::with_detail), if any: what svir
+    /// says of the failure, such as which attachment check failed.
     pub fn detail(&self) -> Option<&str> {
         self.detail.as_deref()
     }
 
-    /// Which part of the request the failure is about, as `(message, part)`: the index of the
-    /// message in `request.messages`, and of the part in that message's `parts`, both from 0.
+    /// Returns which part of the request the failure is about, as `(message, part)`: the index
+    /// of the message in `request.messages`, and of the part in that message's `parts`, both
+    /// from 0.
     ///
     /// svir sets it on every [`ErrorKind::Attachment`] it raises, so that with several files,
     /// in the last message or earlier in the conversation, the application can tell which one

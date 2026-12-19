@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 /// A tool the model may call: a name, what it does, and the JSON Schema of its input.
+///
+/// A request offers it with [`Request::tool`](crate::Request::tool); a tool set such as
+/// [`Tools`](crate::Tools) describes its own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Tool {
@@ -16,7 +19,16 @@ pub struct Tool {
 }
 
 impl Tool {
-    /// A tool that takes no arguments until [`schema`](Self::schema) says otherwise.
+    /// Creates a tool that takes no arguments, an object with no properties, until
+    /// [`schema`](Self::schema) says otherwise.
+    ///
+    /// ```
+    /// use serde_json::json;
+    /// use svir::Tool;
+    ///
+    /// let now = Tool::new("now", "The current time.");
+    /// assert_eq!(now.input_schema, json!({"type": "object", "properties": {}}));
+    /// ```
     pub fn new(name: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -25,7 +37,19 @@ impl Tool {
         }
     }
 
-    /// Sets the JSON Schema of the arguments.
+    /// Sets the JSON Schema of the arguments. Some servers refuse an object schema without
+    /// `properties`, even an empty one.
+    ///
+    /// ```
+    /// use serde_json::json;
+    /// use svir::Tool;
+    ///
+    /// let weather = Tool::new("weather", "The weather in a city.").schema(json!({
+    ///     "type": "object",
+    ///     "properties": {"city": {"type": "string"}},
+    ///     "required": ["city"]
+    /// }));
+    /// ```
     pub fn schema(mut self, schema: Value) -> Self {
         self.input_schema = schema;
         self
@@ -53,11 +77,13 @@ pub(crate) fn schema_of<T: schemars::JsonSchema>() -> Value {
     schema
 }
 
-/// Whether the model may call a tool, must call one, or must call a given one.
+/// Whether the model may call a tool, must call one, or must call a given one, set with
+/// [`Request::tool_choice`](crate::Request::tool_choice).
 ///
-/// Each wire API maps it explicitly: Chat Completions sends `tool_choice`. `Auto` is every
-/// server's default and is not sent; neither is `None` in a request that offers no tools, since
-/// there is nothing to forbid.
+/// Each wire API maps it explicitly: Chat Completions and the Responses API send `tool_choice`
+/// as `none`, `required`, or a function by name; the Messages API as `none`, `any`, or a tool by
+/// name. `Auto` is every server's default and is not sent; neither is `None` in a request that
+/// offers no tools, since there is nothing to forbid.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -74,7 +100,14 @@ pub enum ToolChoice {
 }
 
 impl ToolChoice {
-    /// The model must call the tool named `name`.
+    /// Creates the choice that the model must call the tool named `name`, which the request
+    /// offers.
+    ///
+    /// ```
+    /// use svir::ToolChoice;
+    ///
+    /// assert_eq!(ToolChoice::tool("now"), ToolChoice::Tool("now".into()));
+    /// ```
     pub fn tool(name: impl Into<String>) -> Self {
         Self::Tool(name.into())
     }
@@ -97,7 +130,8 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
-    /// A call, as a server would report it.
+    /// Creates a call, as a server would report it: for a stored conversation replayed, or a
+    /// test.
     pub fn new(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -110,7 +144,26 @@ impl ToolCall {
         }
     }
 
-    /// Parses the arguments into `T`.
+    /// Parses the arguments into `T`, for a caller that answers calls without a tool set.
+    ///
+    /// # Errors
+    ///
+    /// Fails for arguments that are not JSON `T` deserializes from: the model may write any
+    /// text.
+    ///
+    /// ```
+    /// use serde::Deserialize;
+    /// use svir::ToolCall;
+    ///
+    /// #[derive(Deserialize)]
+    /// struct Weather {
+    ///     city: String,
+    /// }
+    ///
+    /// let call = ToolCall::new("call-1", "weather", r#"{"city":"Oslo"}"#);
+    /// assert_eq!(call.parse::<Weather>()?.city, "Oslo");
+    /// # Ok::<(), serde_json::Error>(())
+    /// ```
     pub fn parse<T: DeserializeOwned>(&self) -> serde_json::Result<T> {
         serde_json::from_str(&self.arguments)
     }

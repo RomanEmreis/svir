@@ -30,7 +30,7 @@ input. Reports about these are especially welcome:
 - A tool call handed out as executable before the response is complete, or a `Tools`
   handler run with arguments that do not fit its type.
 
-The guarantees svir makes are listed in [docs/architecture.md](docs/architecture.md#6-security).
+The guarantees svir makes are listed in [docs/design/security.md](docs/design/security.md).
 
 Out of scope: what a model says, and what it asks a tool to do. svir runs only the
 handlers an application registered; what those handlers are allowed to do is for the
