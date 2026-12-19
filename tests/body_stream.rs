@@ -1,5 +1,5 @@
 //! The request body read from files larger than a block, at the default block size, and from
-//! files that changed after the body was built.
+//! files that disagree with the body built for them, read alone or sent by the client.
 
 #![cfg(feature = "client")]
 #![allow(clippy::unwrap_used)]
@@ -163,6 +163,32 @@ async fn the_detail_says_how_a_file_disagrees_with_its_body() {
     assert_eq!(
         error.detail(),
         Some("the file changed size after the body was built")
+    );
+    assert_eq!(error.part(), Some((0, 1)));
+}
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn the_client_keeps_the_part_of_an_attachment_that_fails_as_it_is_sent() {
+    use svir::Client;
+    use svir::testing::{Answer, MockServer, Reply};
+
+    // A length the size allows: the body is built and sent, and fails once the file is read.
+    let path = scratch("sent.txt");
+    std::fs::write(&path, "abc").unwrap();
+    let request = Request::new("m")
+        .message(Message::user("Read:").with(TextFile::path(&path).escaped_len(5)));
+
+    let server = MockServer::start([Reply::openai(&Answer::new().text("unused"))])
+        .await
+        .unwrap();
+    let client = Client::openai(server.url()).build().unwrap();
+
+    let error = client.complete(&request).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Attachment);
+    assert_eq!(
+        error.detail(),
+        Some("a text file is not the escaped length it declares")
     );
     assert_eq!(error.part(), Some((0, 1)));
 }

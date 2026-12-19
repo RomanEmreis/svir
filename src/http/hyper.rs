@@ -229,9 +229,9 @@ impl Body for SizedBody {
 }
 
 /// Maps a hyper failure. A failure of the request body itself, such as an attachment that
-/// changed, keeps its own kind; a timed-out connect is a timeout; the rest is transport, described
-/// by its chain of causes, which name no URL and no header. A failure to connect is marked as
-/// never having reached the server.
+/// changed, keeps its own kind, detail, and part; a timed-out connect is a timeout; the rest is
+/// transport, described by its chain of causes, which name no URL and no header. A failure to
+/// connect is marked as never having reached the server.
 fn failed(error: &(dyn StdError + 'static)) -> Error {
     let unsent = error
         .downcast_ref::<hyper_util::client::legacy::Error>()
@@ -242,12 +242,17 @@ fn failed(error: &(dyn StdError + 'static)) -> Error {
     let mut cause: Option<&(dyn StdError + 'static)> = Some(error);
     while let Some(current) = cause {
         if let Some(own) = current.downcast_ref::<Error>() {
-            let copy = Error::new(own.kind());
-            return match own.detail() {
-                Some(detail) => copy.with_detail(detail.to_owned()),
-                None => copy,
-            };
+            let mut copy = Error::new(own.kind());
+            if let Some(detail) = own.detail() {
+                copy = copy.with_detail(detail.to_owned());
+            }
+            if let Some((message, part)) = own.part() {
+                copy = copy.with_part(message, part);
+            }
+
+            return copy;
         }
+
         if let Some(io) = current.downcast_ref::<io::Error>() {
             timed_out |= io.kind() == io::ErrorKind::TimedOut;
         }
