@@ -87,10 +87,29 @@ A release is cut by a maintainer, from `main`:
    `svir = "X.Y.Z"` line in `README.md`, which crates.io shows, and the `## X.Y.Z` section of
    `CHANGELOG.md`.
 2. Once it is merged, a GitHub release named `vX.Y.Z` is published with the tag `X.Y.Z`, with no
-   prefix.
+   prefix, and [notes](#release-notes) of its own.
 3. The `Release` workflow (`.github/workflows/release.yml`) checks that the tag, the manifest,
    and the changelog agree, runs the tests with all features, and publishes the crate to
    crates.io.
 
 The [guide and the Agent Skill](documentation.md#where-it-lives) live in a repository of their
 own and are updated for each release.
+
+## Release notes
+
+The notes of a GitHub release are short, about one screen: they say what changed and point to
+the changelog and the decisions for the rest.
+
+- One sentence on what the release adds or fixes, and one on compatibility with the release
+  before it, the MSRV included.
+- The `[dependencies]` line, in a `toml` block.
+- `Added`, `Changed`, `Fixed`, and `Security`, as in the changelog: a short paragraph for each
+  new feature, with an example of a few lines only for a main new API, and one line for each
+  change, fix, or advisory. Decision IDs in parentheses.
+- `Upgrading`, only for a release that breaks something: one line for each step.
+- One line on the model servers the release was run against, if any.
+- A `Details:` line: the changelog, the decisions, the API docs, and the full diff.
+
+The reasoning behind a decision, every case of a behavior, lists of pull requests and issues,
+and dependency updates other than a security fix stay out. The notes of
+[v0.2.2](https://github.com/RomanEmreis/svir/releases/tag/0.2.2) are an example.
