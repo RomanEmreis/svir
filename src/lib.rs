@@ -47,14 +47,15 @@
 //! | Feature | Enables |
 //! | --- | --- |
 //! | `client` | `Client`, `EventStream`, `RawStream`, the HTTP seam (`svir::http`) with its hyper backend, layers (`svir::layer`), and attachments read from disk (default) |
-//! | `tls-ring` | HTTPS through rustls with the ring provider and the webpki roots; turns on `client` |
-//! | `tls-aws-lc` | HTTPS through rustls with the aws-lc-rs provider and the webpki roots; turns on `client`. With both TLS features on, aws-lc-rs is used |
+//! | `tls-ring` | HTTPS in the built-in transport, through rustls with the ring provider and the webpki roots; turns on `client` |
+//! | `tls-aws-lc` | HTTPS in the built-in transport, through rustls with the aws-lc-rs provider and the webpki roots; turns on `client`. With both TLS features on, aws-lc-rs is used |
 //! | `schemars` | Schemas derived from types: `Tools::add` and `Schema::of` |
 //! | `tracing` | The `Trace` layer; turns on `client` |
 //! | `testing` | `svir::testing`: `MockServer`, `Scripted`, `Reply`, and `Answer`; turns on `client` |
 //!
 //! Plain HTTP is all a server on loopback needs. Without `tls-ring` or `tls-aws-lc`, a client
-//! for an `https` URL is refused when it is built.
+//! for an `https` URL is refused when it is built, unless it has an HTTP backend of its own,
+//! which brings its TLS.
 
 pub mod anthropic;
 pub mod body;

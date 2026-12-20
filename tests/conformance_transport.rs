@@ -233,7 +233,8 @@ async fn run(api: Api, dir: &Path, case: &Value) -> Vec<String> {
 
     if let Some(want) = case.get("expect_config") {
         for url in urls {
-            // Without a TLS feature an https URL is refused, whatever the case expects.
+            // Without a TLS feature the built-in transport refuses an https URL, whatever the
+            // case expects.
             if url.starts_with("https:") && !cfg!(any(feature = "tls-ring", feature = "tls-aws-lc"))
             {
                 continue;

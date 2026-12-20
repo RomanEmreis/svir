@@ -57,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Text that matched the old messages needs the new ones, or `kind()` and
   `part()` instead. A caller that put its own "could not send" before
   `Display` can show `detail()` (D63).
+* **An `https` URL with an HTTP backend of the caller's own needs no TLS
+  feature.** `tls-ring` and `tls-aws-lc` are for the built-in transport; a
+  backend given with `.http(backend)` brings its TLS, so `build` no longer
+  refuses its `https` URL with `ErrorKind::Config`. A build that turned a
+  TLS feature on only for that can turn it off, and `testing::Scripted`
+  takes a production URL as it is. The rest of the URL is checked as
+  before: plain HTTP to a host that is not loopback still needs
+  `allow_http()` (D25, D34, #40).
 
 ### Security
 

@@ -16,8 +16,9 @@ send an `HttpRequest` (method, URL, headers, and a body of known length as a `Bo
 return an `HttpResponse` (status, headers, and the body as a byte stream) once the headers have
 arrived. The built-in backend, `Hyper`, is a pooled hyper client, with rustls when the
 `tls-ring` or `tls-aws-lc` feature is on; `.http(backend)` replaces it for a proxy, client
-certificates, or other roots. Everything else sits above the seam and holds for any backend: the
-idle timeout, status mapping, compatibility learning, and decoding.
+certificates, or other roots. Such a backend brings its own TLS, so an `https` URL needs no TLS
+feature with it (D25, D34). Everything else sits above the seam and holds for any backend: the
+other URL checks, the idle timeout, status mapping, compatibility learning, and decoding.
 
 The seam is static (D27). The response body is the backend's associated `Body` type, `send`
 returns `impl Future`, and the client is generic over the backend: `Client<B = Hyper>`, which
