@@ -20,8 +20,8 @@ enables, are listed in the [crate documentation](https://docs.rs/svir/latest/svi
 
 - A wire API is always compiled in. It gets a feature only when it brings dependencies of its
   own, from its first release (D56).
-- The HTTP transport and file attachments sit behind `client`, HTTPS behind `tls-ring` or
-  `tls-aws-lc`, neither on by default (D34).
+- The HTTP transport and file attachments sit behind `client`, HTTPS in that transport behind
+  `tls-ring` or `tls-aws-lc`, neither on by default (D34).
 - An example or a test that needs a feature says so with `required-features` in `Cargo.toml`, so
   every feature set still builds with `--all-targets`.
 - A new feature set gets its own Clippy and test rows in CI.

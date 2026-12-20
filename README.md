@@ -64,7 +64,8 @@ let answer = openai.complete(&request).await?;
 
 Plain HTTP is all a server on loopback needs. For HTTPS, pick a crypto provider for rustls:
 `features = ["tls-ring"]`, or `["tls-aws-lc"]` for a build that has aws-lc-rs already. Without
-either, an `https` URL is refused when the client is built.
+either, an `https` URL is refused when the client is built, unless the client has an HTTP backend
+of its own (`.http(backend)`), which brings its TLS.
 
 ## What it covers
 

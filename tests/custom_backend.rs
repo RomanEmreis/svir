@@ -102,6 +102,38 @@ async fn a_custom_backend_carries_the_whole_exchange() {
 }
 
 #[tokio::test]
+async fn an_https_url_is_for_the_backend_to_serve() {
+    let backend = Canned::default();
+    // Whatever svir's TLS features: the backend brings its own transport.
+    let client = Client::openai("https://models.example.com/v1")
+        .http(backend.clone())
+        .build()
+        .unwrap();
+
+    let answer = client
+        .complete(Request::new("m").user("ping"))
+        .await
+        .unwrap();
+    assert_eq!(answer.text, "pong");
+
+    let seen = backend.seen.lock().unwrap();
+    assert_eq!(
+        seen[0].url,
+        "https://models.example.com/v1/chat/completions"
+    );
+}
+
+#[test]
+fn plain_http_to_a_remote_host_needs_allow_http_whatever_the_backend() {
+    let error = Client::openai("http://models.internal:8080/v1")
+        .http(Canned::default())
+        .build()
+        .unwrap_err();
+
+    assert_eq!(error.kind(), ErrorKind::Config);
+}
+
+#[tokio::test]
 async fn credentials_are_withheld_from_a_request_shown() {
     /// A backend whose client gives a stream it cannot name can box it.
     struct Shown(Arc<Mutex<String>>);

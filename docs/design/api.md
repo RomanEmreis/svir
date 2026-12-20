@@ -132,7 +132,8 @@ for retries itself (D16). The pull interface belongs to the consumer, not to svi
 One crate, `svir`, with no procedural macros (D14). Without features: the types and the codecs,
 every wire API among them; a wire API becomes a feature only when it brings dependencies (D56).
 `client`, on by default, adds `Client`, `EventStream`, the HTTP seam, and the hyper and tokio
-transport. HTTPS is `tls-ring` or `tls-aws-lc`, neither on by default (D34). The rest is opt-in:
+transport. HTTPS in that transport is `tls-ring` or `tls-aws-lc`, neither on by default (D34).
+The rest is opt-in:
 `schemars` for `Tools::add` and `Schema::of`, `tracing` for the `Trace` layer, and `testing` for
 `svir::testing` (P22).
 

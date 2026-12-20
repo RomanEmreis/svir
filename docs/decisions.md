@@ -150,8 +150,8 @@ Everyday imports come from `svir::prelude`.
 | --- | --- |
 | none | Types, the codec, and tool sets (`Toolbox`, `Tools`); attachments in memory only |
 | `client` (default) | `Client`, `EventStream`, layers, the hyper and tokio transport (D25), attachments from disk |
-| `tls-ring` | HTTPS: rustls with the ring provider and the webpki roots (D34) |
-| `tls-aws-lc` | HTTPS: rustls with the aws-lc-rs provider and the webpki roots (D34) |
+| `tls-ring` | HTTPS in the built-in transport: rustls with the ring provider and the webpki roots (D34) |
+| `tls-aws-lc` | HTTPS in the built-in transport: rustls with the aws-lc-rs provider and the webpki roots (D34) |
 | `schemars` | `Tools::add`: tool input schemas derived from the types of handlers' arguments |
 | `tracing` | The `Trace` layer |
 | `testing` | `MockServer` and `Scripted`: a scripted model server on loopback or as a backend (P22) |
@@ -163,7 +163,8 @@ wire API is not a feature unless it brings dependencies of its own (D56).
 2026-09-30: the transport is hyper, not reqwest, and `tls` is its own feature (D25). Revised
 2026-11-25, for 0.2: `tls` is `tls-ring`, and neither TLS feature is on by default (D34).
 Revised 2026-12-06: scripted event streams became `Scripted`, a backend, so that tests without
-a socket still run through the client (P22).*
+a socket still run through the client (P22). Revised 2026-12-20, for 0.2.2: the TLS features
+are for the built-in transport; a backend of the caller's own brings its TLS (D25, D34).*
 
 ### D15. Layers and middleware
 
@@ -331,15 +332,20 @@ with TLS), and the TLS build needs no cmake.
 
 - `client`: HTTP/1.1. `tls-ring` and `tls-aws-lc`: HTTPS through rustls with the ring or the
   aws-lc-rs provider and the webpki roots, and HTTP/2 by ALPN. Neither is on by default (D34).
-  Without either, an `https` URL is a `Config` error when the client is built.
+  Without either, the built-in transport has no HTTPS, and an `https` URL for it is a `Config`
+  error when the client is built.
 - What hyper does not give, a caller brings: `svir::http::Backend` is the little of HTTP svir
   uses (a request with a body of known length in, a status, headers, and a byte stream out), and
   `.http(backend)` on the client builder replaces the built-in transport. A proxy, client
   certificates, or other roots are an implementation of that trait over a client that has them.
-  The seam is static (D27).
+  Such a backend brings its TLS too, so an `https` URL needs no TLS feature with it; the rest of
+  the URL is checked as for the built-in transport (P4). The seam is static (D27).
 - Timeouts, status mapping, compatibility learning, and decoding sit above the seam, so they hold
   for any backend.
 - Host names are ASCII: there is no IDNA conversion.
+
+*Revised 2026-12-20, for 0.2.2: without a TLS feature, an `https` URL was refused whatever the
+backend, so a backend with TLS of its own needed a feature that the client never used (#40).*
 
 ### D26. No compatibility retry for a context overflow
 
@@ -476,12 +482,16 @@ default features off avoided it, but only for a build that knew to.
 - `tls-ring` uses ring: it builds without a C toolchain on every platform. `tls-aws-lc` uses
   aws-lc-rs, for a build that has it already or wants it. With both on, aws-lc-rs is used.
 - Whichever it is, svir passes it to rustls explicitly and never depends on the default.
-- An `https` URL without either is `Config` when the client is built, and the error names both
-  features.
+- An `https` URL for the built-in transport without either is `Config` when the client is
+  built, and the error names both features.
+- A backend of the caller's own (D25) brings its TLS, so its `https` URL is not refused. A
+  feature turned on only to pass the check would compile a provider in for nothing, or bring in
+  the second provider this decision keeps out of a build.
 
 *Revised 2026-11-25, for 0.2: `tls` was on by default and meant ring. It is now `tls-ring`, and
 neither TLS feature is on by default. The names say which provider each one is, and a manifest
-that names `tls` fails to resolve rather than quietly losing HTTPS.*
+that names `tls` fails to resolve rather than quietly losing HTTPS. Revised 2026-12-20, for
+0.2.2: an `https` URL without a TLS feature was refused whatever the backend (#40).*
 
 ### D35. A filtered answer is its own finish reason; other answer-changing anomalies fail
 

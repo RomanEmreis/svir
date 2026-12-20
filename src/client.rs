@@ -47,6 +47,8 @@ const MESSAGE_WAIT: Duration = Duration::from_millis(300);
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
 /// The most of an API key file that is read.
 const KEY_FILE_LIMIT: u64 = 4096;
+/// Whether the built-in transport speaks HTTPS: with the `tls-ring` or the `tls-aws-lc` feature.
+const TLS: bool = cfg!(any(feature = "tls-ring", feature = "tls-aws-lc"));
 /// Headers svir writes itself, or that frame the request, which a caller may not set (D38).
 const RESERVED_HEADERS: [HeaderName; 8] = [
     AUTHORIZATION,
@@ -154,9 +156,9 @@ impl Client {
     }
 
     /// Creates a builder for a client of the OpenAI Responses API at `url`, written with or
-    /// without `/v1`: `https://api.openai.com` for the hosted API, which needs the `tls-ring` or
-    /// `tls-aws-lc` feature, or a local server that serves it. Finish with
-    /// [`build`](ClientBuilder::build).
+    /// without `/v1`: `https://api.openai.com` for the hosted API, which the built-in transport
+    /// reaches with the `tls-ring` or `tls-aws-lc` feature, or a local server that serves it.
+    /// Finish with [`build`](ClientBuilder::build).
     ///
     /// Nothing is stored on the server: every request carries `store: false`, and the
     /// conversation goes back whole, the encrypted reasoning of earlier answers included. Only
@@ -178,8 +180,8 @@ impl Client {
 
     /// Creates a builder for a client of the Anthropic Messages API at
     /// `https://api.anthropic.com`, or elsewhere with [`base_url`](ClientBuilder::base_url).
-    /// Finish with [`build`](ClientBuilder::build). The hosted API needs HTTPS: the `tls-ring`
-    /// or `tls-aws-lc` feature.
+    /// Finish with [`build`](ClientBuilder::build). The hosted API needs HTTPS: on the built-in
+    /// transport, the `tls-ring` or `tls-aws-lc` feature.
     ///
     /// The Messages API needs [`Request::max_tokens`] in every request; one without it fails
     /// with [`ErrorKind::Unsupported`] before it is sent.
@@ -965,6 +967,10 @@ impl<B> ClientBuilder<B> {
     /// Uses `backend` for HTTP instead of the built-in one: for a proxy, client certificates, or
     /// other roots. [`connect_timeout`](Self::connect_timeout) then does not apply.
     ///
+    /// The backend brings its own TLS, so an `https` URL needs neither `tls-ring` nor
+    /// `tls-aws-lc`. The rest of the URL is checked as for the built-in one: plain HTTP to a host
+    /// that is not loopback still needs [`allow_http`](Self::allow_http).
+    ///
     /// Call it before adding layers: a layer is tied to the backend it was added for, so a
     /// builder that had layers before is [`ErrorKind::Config`] when the client is built.
     ///
@@ -1022,8 +1028,9 @@ impl<B> ClientBuilder<B> {
     ///
     /// Fails with [`ErrorKind::Config`] for a URL that is not acceptable (one with credentials,
     /// a query, or a fragment; plain HTTP to a host that is not loopback without
-    /// [`allow_http`](Self::allow_http); `https` without the `tls-ring` or `tls-aws-lc`
-    /// feature), an API key that cannot be read, a header that cannot be sent, or
+    /// [`allow_http`](Self::allow_http); `https` on the built-in transport without the
+    /// `tls-ring` or `tls-aws-lc` feature), an API key that cannot be read, a header that cannot
+    /// be sent, or
     /// [`http`](Self::http) called after layers were added.
     ///
     /// ```
@@ -1037,7 +1044,10 @@ impl<B> ClientBuilder<B> {
             return Err(config(misuse));
         }
 
-        let base = base_url(&self.url, self.allow_http)?;
+        // Only the built-in transport depends on a TLS feature: a backend of the caller's own
+        // brings its transport, and an https URL is for it to serve.
+        let https = TLS || matches!(self.http, Http::Given(_));
+        let base = base_url(&self.url, self.allow_http, https)?;
         let authorization = self.key.resolve()?;
         let headers = headers(self.headers)?;
         let http = match self.http {
@@ -1264,8 +1274,9 @@ fn config(detail: impl Into<std::borrow::Cow<'static, str>>) -> Error {
     Error::new(ErrorKind::Config).with_detail(detail)
 }
 
-/// Validates a base URL and returns it without a trailing slash or `/v1`.
-fn base_url(url: &str, allow_http: bool) -> Result<String, Error> {
+/// Validates a base URL and returns it without a trailing slash or `/v1`. `https` says whether
+/// the transport speaks HTTPS.
+fn base_url(url: &str, allow_http: bool, https: bool) -> Result<String, Error> {
     let url = url.trim();
     if url.contains('#') {
         return Err(config("the base URL has a fragment"));
@@ -1287,7 +1298,7 @@ fn base_url(url: &str, allow_http: bool) -> Result<String, Error> {
         "http" => false,
         _ => return Err(config("the base URL is not http or https")),
     };
-    if secure && !cfg!(any(feature = "tls-ring", feature = "tls-aws-lc")) {
+    if secure && !https {
         return Err(config(
             "an https URL needs the `tls-ring` or the `tls-aws-lc` feature",
         ));
@@ -1324,13 +1335,13 @@ mod tests {
             " http://127.0.0.1:1234/v1/ ",
         ] {
             assert_eq!(
-                base_url(url, false).unwrap(),
+                base_url(url, false, true).unwrap(),
                 "http://127.0.0.1:1234",
                 "{url}"
             );
         }
         assert_eq!(
-            base_url("http://localhost:8080/openai/v1", false).unwrap(),
+            base_url("http://localhost:8080/openai/v1", false, true).unwrap(),
             "http://localhost:8080/openai"
         );
     }
@@ -1369,19 +1380,18 @@ mod tests {
     }
 
     #[test]
-    fn an_https_url_needs_a_tls_feature() {
-        let base = base_url("https://api.example.com/v1", false);
+    fn an_https_url_needs_a_transport_that_speaks_https() {
+        assert_eq!(
+            base_url("https://api.example.com/v1", false, true).unwrap(),
+            "https://api.example.com"
+        );
 
-        if cfg!(any(feature = "tls-ring", feature = "tls-aws-lc")) {
-            assert_eq!(base.unwrap(), "https://api.example.com");
-        } else {
-            let error = base.unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::Config);
-            assert_eq!(
-                error.detail(),
-                Some("an https URL needs the `tls-ring` or the `tls-aws-lc` feature")
-            );
-        }
+        let error = base_url("https://api.example.com/v1", false, false).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Config);
+        assert_eq!(
+            error.detail(),
+            Some("an https URL needs the `tls-ring` or the `tls-aws-lc` feature")
+        );
     }
 
     #[test]
@@ -1394,11 +1404,11 @@ mod tests {
             "ftp://127.0.0.1/v1",
             "127.0.0.1:1234",
         ] {
-            let error = base_url(url, false).unwrap_err();
+            let error = base_url(url, false, true).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Config, "{url}");
         }
-        assert!(base_url("http://192.168.1.50:8080/v1", true).is_ok());
-        assert!(base_url("http://[::1]:1234/v1", false).is_ok());
+        assert!(base_url("http://192.168.1.50:8080/v1", true, true).is_ok());
+        assert!(base_url("http://[::1]:1234/v1", false, true).is_ok());
     }
 
     #[test]
