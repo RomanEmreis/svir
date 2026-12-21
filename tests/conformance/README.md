@@ -11,13 +11,13 @@ on an open decision lists it in `open`.
 | --- | --- | --- |
 | `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 87 cases, run by `tests/conformance_decoder.rs` |
 | `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 47 cases, run by `tests/conformance_encoder.rs` |
-| `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 74 cases, run by `tests/conformance_transport.rs` |
+| `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 76 cases, run by `tests/conformance_transport.rs` |
 | `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
 | `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 31 cases, run by `tests/conformance_encoder.rs` |
 | `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the request ID, the model listing | 8 cases, run by `tests/conformance_transport.rs` |
 | `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
 | `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, admission | 32 cases, run by `tests/conformance_encoder.rs` |
-| `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping and retry hints, errors inside the stream, the request ID, the paged model listing | 12 cases, run by `tests/conformance_transport.rs` |
+| `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping and retry hints, errors inside the stream, the request ID, the paged model listing | 13 cases, run by `tests/conformance_transport.rs` |
 
 The directories without a prefix are OpenAI-compatible Chat Completions; `responses/` holds the
 same three kinds of case for the OpenAI Responses API, and `anthropic/` for the Anthropic Messages
@@ -266,6 +266,11 @@ For every case, whatever it lists:
   never `transfer-encoding: chunked`;
 - the API key, and the value of a header from `headers`, never appear in the `Debug` or
   `Display` output of an error, an event, or the configuration;
+- every reply that answers with a status and sets neither `request-id` nor `x-request-id` gets
+  one, `request-id` for the Messages API and `x-request-id` otherwise, with a value of the
+  runner's own. When every reply a call was answered with got one, a completion carries the ID
+  of the last of them, and an error the ID of one of them: every failure after a response names
+  it (D65). That ID is taken out of a completion before it is compared;
 - the stream is decoded in strict mode;
 - the client's default of asking for usage is off, so a request carries an optional field only
   when the notation sets it.

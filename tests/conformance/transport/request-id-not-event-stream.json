@@ -1,0 +1,7 @@
+{
+  "description": "A success that is not an event stream came with a response: the error carries its x-request-id (D65).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [{"status": 200, "headers": {"content-type": "application/json", "x-request-id": "req_5"}, "body": "{}"}],
+  "calls": [{"expect": {"error": "unsupported", "retryable": false, "status": null, "request_id": "req_5"}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

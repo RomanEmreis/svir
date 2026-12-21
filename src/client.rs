@@ -390,11 +390,9 @@ impl<B: Backend> Client<B> {
     pub async fn list_models(&self) -> Result<Vec<Model>, Error> {
         let inner = &self.inner;
         if inner.wire != Wire::Messages {
-            let listing = self.get_json(inner.models_url.to_string()).await?;
-            return data(&listing)?
-                .iter()
-                .map(|model| serde_json::from_value(model.clone()).map_err(|_| malformed()))
-                .collect();
+            return self
+                .get_json(inner.models_url.to_string(), openai_models)
+                .await;
         }
 
         let mut models = Vec::new();
@@ -404,49 +402,49 @@ impl<B: Backend> Client<B> {
                 None => inner.models_url.to_string(),
                 Some(id) => format!("{}&after_id={}", inner.models_url, query_value(id)),
             };
-            let page = self.get_json(url).await?;
-            for model in data(&page)? {
-                let text = |key: &str| model.get(key).and_then(Value::as_str);
-                let id = text("id").ok_or_else(malformed)?;
-                models.push(Model {
-                    id: id.to_owned(),
-                    name: text("display_name").map(str::to_owned),
-                });
-            }
+            let page = self.get_json(url, messages_page).await?;
+            models.extend(page.models);
 
-            let more = page.get("has_more").and_then(Value::as_bool) == Some(true);
-            let last = page.get("last_id").and_then(Value::as_str);
-            match last {
+            match page.last {
                 // A page that does not move on would be asked for again and again.
-                Some(last) if more && after.as_deref() != Some(last) => {
-                    after = Some(last.to_owned());
-                }
-                None if more => return Err(malformed()),
+                Some(last) if after.as_deref() != Some(&last) => after = Some(last),
                 _ => return Ok(models),
             }
         }
     }
 
-    /// The JSON a GET of `url` answers with.
-    async fn get_json(&self, url: String) -> Result<Value, Error> {
+    /// What `read` makes of the JSON a GET of `url` answers with.
+    async fn get_json<T>(
+        &self,
+        url: String,
+        read: fn(&Value) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let inner = &self.inner;
         let request = self.request(Method::Get, url, None);
         let mut response = self.exchange(request).await?;
-        if !(200..300).contains(&response.status) {
-            return Err(self.rejected(&mut response).await);
-        }
 
-        let wait = inner.idle.unwrap_or(IDLE_TIMEOUT);
-        let body = read_some(&mut response.body, inner.limits.wire_bytes, wait).await;
-        serde_json::from_slice(&body).map_err(|_| malformed())
+        // Every failure from here on came with the response, and names it (D65).
+        let received = async {
+            if !(200..300).contains(&response.status) {
+                return Err(self.rejected(&mut response).await);
+            }
+
+            let wait = inner.idle.unwrap_or(IDLE_TIMEOUT);
+            let body = read_some(&mut response.body, inner.limits.wire_bytes, wait).await;
+            let listing = serde_json::from_slice(&body).map_err(|_| malformed())?;
+            read(&listing)
+        };
+        let result = received.await;
+
+        result.map_err(|error| error.or_request_id(status::request_id(&response).as_deref()))
     }
 
     /// Opens the answer stream, learning on the way whether the server takes optional fields.
     async fn open(&self, request: &Request) -> Result<RawStream<B>, Error> {
         let lean = self.inner.lean.load(Ordering::Relaxed);
-        let (status, error) = match self.attempt(request, lean).await? {
+        let error = match self.attempt(request, lean).await {
             Ok(bytes) => return Ok(bytes),
-            Err(rejected) => rejected,
+            Err(error) => error,
         };
 
         // A 400 or 422 to a request with optional fields may be about those fields. Nothing was
@@ -460,10 +458,10 @@ impl<B: Backend> Client<B> {
             && self.inner.wire == Wire::Chat
             && !lean
             && optional
-            && matches!(status, 400 | 422)
+            && matches!(error.status(), Some(400 | 422))
             && error.kind() == ErrorKind::Unsupported
         {
-            if let Ok(Ok(bytes)) = self.attempt(request, true).await {
+            if let Ok(bytes) = self.attempt(request, true).await {
                 self.inner.lean.store(true, Ordering::Relaxed);
                 return Ok(bytes);
             }
@@ -471,13 +469,9 @@ impl<B: Backend> Client<B> {
         Err(error)
     }
 
-    /// One exchange. The outer error is a failure to send; the inner one is the server's refusal,
-    /// with its status.
-    async fn attempt(
-        &self,
-        request: &Request,
-        lean: bool,
-    ) -> Result<Result<RawStream<B>, (u16, Error)>, Error> {
+    /// One exchange: the answer stream, or the failure, which has the response's status when the
+    /// server refused the request.
+    async fn attempt(&self, request: &Request, lean: bool) -> Result<RawStream<B>, Error> {
         let inner = &self.inner;
         let body = match inner.wire {
             Wire::Chat => {
@@ -520,16 +514,25 @@ impl<B: Backend> Client<B> {
 
         let request = self.request(Method::Post, inner.generate_url.to_string(), Some(body));
         let mut response = self.exchange(request).await?;
-        if !(200..300).contains(&response.status) {
-            let status = response.status;
-            return Ok(Err((status, self.rejected(&mut response).await)));
-        }
-        if !status::is_event_stream(response.header(CONTENT_TYPE.as_str())) {
-            return Err(Error::new(ErrorKind::Unsupported)
-                .with_detail("the response is not an event stream"));
-        }
+
+        // Every failure from here on came with the response, and names it (D65). The stream
+        // names its own.
         let id = status::request_id(&response);
-        Ok(Ok(RawStream::new(response.body, inner.idle, id)))
+        let received = async {
+            if !(200..300).contains(&response.status) {
+                return Err(self.rejected(&mut response).await);
+            }
+            if !status::is_event_stream(response.header(CONTENT_TYPE.as_str())) {
+                return Err(Error::new(ErrorKind::Unsupported)
+                    .with_detail("the response is not an event stream"));
+            }
+            Ok(())
+        };
+        received
+            .await
+            .map_err(|error| error.or_request_id(id.as_deref()))?;
+
+        Ok(RawStream::new(response.body, inner.idle, id))
     }
 
     fn request(&self, method: Method, url: String, body: Option<HttpBody>) -> HttpRequest {
@@ -583,12 +586,11 @@ impl<B: Backend> Client<B> {
         let body = read_some(&mut response.body, ERROR_BODY_LIMIT, wait).await;
         let mut error = status::classify(response.status, status::retry_after(response), &body);
 
-        // The server's verdict on retrying stands over the status's (D64), and the response's
-        // ID goes with the error (D65).
+        // The server's verdict on retrying stands over the status's (D64).
         if let Some(retryable) = status::should_retry(response) {
             error = error.with_retryable(retryable);
         }
-        error.or_request_id(status::request_id(response).as_deref())
+        error
     }
 }
 
@@ -1238,6 +1240,44 @@ fn data(listing: &Value) -> Result<&Vec<Value>, Error> {
         .get("data")
         .and_then(Value::as_array)
         .ok_or_else(malformed)
+}
+
+/// The models of a listing from an OpenAI API: one page with every model.
+fn openai_models(listing: &Value) -> Result<Vec<Model>, Error> {
+    data(listing)?
+        .iter()
+        .map(|model| serde_json::from_value(model.clone()).map_err(|_| malformed()))
+        .collect()
+}
+
+/// One page of the Messages API's listing.
+struct Page {
+    models: Vec<Model>,
+    /// The last model's ID, when more follow it.
+    last: Option<String>,
+}
+
+/// One page of the Messages API's listing, which pages it.
+fn messages_page(page: &Value) -> Result<Page, Error> {
+    let mut models = Vec::new();
+    for model in data(page)? {
+        let text = |key: &str| model.get(key).and_then(Value::as_str);
+        let id = text("id").ok_or_else(malformed)?;
+        models.push(Model {
+            id: id.to_owned(),
+            name: text("display_name").map(str::to_owned),
+        });
+    }
+
+    // A page with more after it says where they start.
+    let more = page.get("has_more").and_then(Value::as_bool) == Some(true);
+    let last = match page.get("last_id").and_then(Value::as_str) {
+        Some(last) if more => Some(last.to_owned()),
+        None if more => return Err(malformed()),
+        _ => None,
+    };
+
+    Ok(Page { models, last })
 }
 
 /// `value` as it may stand in a query: unreserved characters as they are, every other byte

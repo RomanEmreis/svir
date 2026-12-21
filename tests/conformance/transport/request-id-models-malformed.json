@@ -1,0 +1,13 @@
+{
+  "description": "A model listing that is not one came with a response: the error carries its x-request-id, whether the body is not JSON or holds no data (D65).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {"status": 200, "headers": {"content-type": "application/json", "x-request-id": "req_6"}, "body": "not json"},
+    {"status": 200, "headers": {"content-type": "application/json", "x-request-id": "req_7"}, "body": "{\"object\": \"list\"}"}
+  ],
+  "calls": [
+    {"list_models": true, "expect": {"error": "protocol", "request_id": "req_6"}},
+    {"list_models": true, "expect": {"error": "protocol", "request_id": "req_7"}}
+  ],
+  "expect_requests": [{"method": "GET", "path": "/v1/models"}, {"method": "GET", "path": "/v1/models"}]
+}
