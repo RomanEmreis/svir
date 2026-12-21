@@ -171,6 +171,28 @@ async fn the_request_id_is_the_last_attempts() {
 }
 
 #[tokio::test]
+async fn a_raw_stream_that_stalls_names_its_response() {
+    // `send` passes no layers and no decoder: the raw stream itself names the response.
+    let reply = Reply::sse("data: {}\n\n")
+        .header("x-request-id", "req_4")
+        .stall();
+    let script = Script::new([reply]);
+    let client = script.client().idle_timeout(ms(50)).build().unwrap();
+
+    let mut raw = client.send(request()).await.unwrap();
+    assert_eq!(raw.request_id(), Some("req_4"));
+    let error = loop {
+        match raw.next().await {
+            Some(Ok(_)) => continue,
+            Some(Err(error)) => break error,
+            None => panic!("the stream ended without an error"),
+        }
+    };
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert_eq!(error.request_id(), Some("req_4"));
+}
+
+#[tokio::test]
 async fn retry_gives_up_after_its_retries() {
     let script = Script::new([Reply::refuse(), Reply::refuse(), Reply::refuse(), pong()]);
     let client = script

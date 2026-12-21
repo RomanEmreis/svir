@@ -92,10 +92,15 @@ impl<B: Backend> RawStream<B> {
     }
 
     /// Returns the provider's ID of the response, from its `request-id` or `x-request-id`
-    /// header, if it sent one: for a proxy to log or pass on. See
-    /// [`Error::request_id`](crate::Error::request_id).
+    /// header, if it sent one: for a proxy to log or pass on. An error the stream ends with
+    /// carries it too. See [`Error::request_id`](crate::Error::request_id).
     pub fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
+    }
+
+    /// `error`, naming the response it came with (D65).
+    fn named(&self, error: Error) -> Error {
+        error.or_request_id(self.request_id.as_deref())
     }
 
     /// Lowers the idle timeout to `limit`, unless it is already lower.
@@ -129,7 +134,7 @@ impl<B: Backend> Stream for RawStream<B> {
             }
             Poll::Ready(Some(Err(error))) => {
                 this.body = None;
-                Poll::Ready(Some(Err(error)))
+                Poll::Ready(Some(Err(this.named(error))))
             }
             Poll::Ready(None) => {
                 this.body = None;
@@ -145,7 +150,7 @@ impl<B: Backend> Stream for RawStream<B> {
                 }
 
                 this.body = None;
-                Poll::Ready(Some(Err(timeout("the response stalled"))))
+                Poll::Ready(Some(Err(this.named(timeout("the response stalled")))))
             }
         }
     }
