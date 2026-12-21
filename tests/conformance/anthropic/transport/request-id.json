@@ -1,0 +1,25 @@
+{
+  "description": "The Messages API names its request ID request-id: it is on the completion (D65).",
+  "config": {"base_url": "{server}"},
+  "server": [
+    {
+      "status": 200,
+      "headers": {"content-type": "text/event-stream", "request-id": "req_011CXa1"},
+      "body_file": "../decoder/text.sse"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "completion": {
+          "finish": "stop",
+          "text": "Rivers meander.",
+          "parts": [{"text": "Rivers meander."}],
+          "usage": {"input": 25, "output": 12},
+          "request_id": "req_011CXa1"
+        }
+      }
+    }
+  ],
+  "expect_requests": [{"method": "POST", "path": "/v1/messages"}]
+}

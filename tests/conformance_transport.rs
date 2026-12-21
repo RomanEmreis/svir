@@ -55,6 +55,7 @@ fn failed(error: &Error, text: &str, reasoning: &str) -> Value {
         "retryable": error.is_retryable(),
         "retry_after_ms": error.retry_after().map(|delay| delay.as_millis() as u64),
         "status": error.status(),
+        "request_id": error.request_id(),
         "message": error.server_message(),
         "partial": {"text": text, "reasoning": reasoning},
     })
@@ -177,7 +178,13 @@ fn compare(expected: &Value, got: &Value, elapsed: Duration) -> Vec<String> {
             return diffs;
         }
 
-        for field in ["retryable", "retry_after_ms", "status", "message"] {
+        for field in [
+            "retryable",
+            "retry_after_ms",
+            "status",
+            "request_id",
+            "message",
+        ] {
             if let Some(want) = expected.get(field) {
                 if &got[field] != want {
                     diffs.push(format!("{field} {} != {want}", got[field]));
@@ -250,8 +257,9 @@ async fn run(api: Api, dir: &Path, case: &Value) -> Vec<String> {
         return diffs;
     }
 
+    let (script, ids) = named(api, case["server"].as_array().unwrap());
     for url in urls {
-        let server = server::start(dir, case["server"].as_array().unwrap()).await;
+        let server = server::start(dir, &script).await;
         let client = match client(api, config, &url.replace("{server}", server.url())) {
             Ok(client) => client,
             Err(error) => {
@@ -264,7 +272,10 @@ async fn run(api: Api, dir: &Path, case: &Value) -> Vec<String> {
         for step in case["calls"].as_array().unwrap() {
             let expected = &step["expect"];
             let started = Instant::now();
-            let got = call(api, &client, step, &mut shown).await;
+            let sent = server.requests().len();
+            let mut got = call(api, &client, step, &mut shown).await;
+            let answered = &ids[sent.min(ids.len())..server.requests().len().min(ids.len())];
+            diffs.extend(names_its_response(&mut got, answered));
             // An open expectation still makes its call; only the outcome is not compared.
             if expected.get("open").is_none() {
                 diffs.extend(compare(expected, &got, started.elapsed()));
@@ -288,6 +299,62 @@ async fn run(api: Api, dir: &Path, case: &Value) -> Vec<String> {
             }
         }
     }
+    diffs
+}
+
+/// The replies of a case, each that answers with a status and names no response of its own
+/// given a request ID, and those IDs, one entry per reply: `None` for a reply the case names
+/// itself or that never answers.
+fn named(api: Api, replies: &[Value]) -> (Vec<Value>, Vec<Option<String>>) {
+    let header = match api {
+        Api::Messages => "request-id",
+        Api::Chat | Api::Responses => "x-request-id",
+    };
+
+    replies
+        .iter()
+        .enumerate()
+        .map(|(index, reply)| {
+            let headers = reply["headers"].as_object();
+            let own = headers.is_some_and(|headers| {
+                headers.contains_key("request-id") || headers.contains_key("x-request-id")
+            });
+            if reply.get("status").is_none() || own {
+                return (reply.clone(), None);
+            }
+
+            let id = format!("req_suite_{index}");
+            let mut reply = reply.clone();
+            reply["headers"][header] = json!(id);
+            (reply, Some(id))
+        })
+        .unzip()
+}
+
+/// Whether an outcome names the response it came with: every completion, and every error after
+/// a response arrived, carries the ID of a reply its call was answered with (D65). `answered` is
+/// the IDs the suite gave those replies; the check holds only when it gave every one. An ID the
+/// suite gave is then taken out of a completion, which a case's expectation does not list.
+fn names_its_response(got: &mut Value, answered: &[Option<String>]) -> Vec<String> {
+    let ids: Vec<&str> = answered.iter().flatten().map(String::as_str).collect();
+    if ids.is_empty() || ids.len() != answered.len() {
+        return Vec::new();
+    }
+
+    let mut diffs = Vec::new();
+    if let Some(done) = got.get_mut("completion").and_then(Value::as_object_mut) {
+        let last = ids[ids.len() - 1];
+        match done.remove("request_id") {
+            Some(id) if id == last => {}
+            other => diffs.push(format!("completion request_id {other:?} != {last}")),
+        }
+    } else if got.get("error").is_some() {
+        let id = got["request_id"].as_str();
+        if !id.is_some_and(|id| ids.contains(&id)) {
+            diffs.push(format!("error request_id {id:?}, not one of {ids:?}"));
+        }
+    }
+
     diffs
 }
 

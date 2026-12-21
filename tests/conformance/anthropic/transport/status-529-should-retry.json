@@ -1,0 +1,24 @@
+{
+  "description": "An overload with x-should-retry: false, retry-after-ms, and a request-id: the server's verdict, its delay, and its ID are on the error (D64, D65).",
+  "config": {"base_url": "{server}"},
+  "server": [
+    {
+      "status": 529,
+      "headers": {"content-type": "application/json", "x-should-retry": "false", "retry-after-ms": "800", "request-id": "req_011CXa2"},
+      "body": "{\"type\": \"error\", \"error\": {\"type\": \"overloaded_error\", \"message\": \"Overloaded\"}, \"request_id\": \"req_011CXa2\"}"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "error": "transport",
+        "retryable": false,
+        "retry_after_ms": 800,
+        "status": 529,
+        "request_id": "req_011CXa2",
+        "message": "Overloaded"
+      }
+    }
+  ],
+  "expect_requests": [{"method": "POST", "path": "/v1/messages"}]
+}

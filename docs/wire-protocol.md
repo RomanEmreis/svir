@@ -402,11 +402,15 @@ very end (`done<thi`) is text.
 | Status | Meaning |
 | --- | --- |
 | 401, 403 | Authentication. Some servers stall the error body; do not wait for it. |
-| 429 | Rate limited. `Retry-After` may be present: in seconds, or, as HTTP allows, an HTTP date. |
+| 429 | Rate limited. `Retry-After` may be present: in seconds, or, as HTTP allows, an HTTP date. OpenAI may send `retry-after-ms` next to it or in its place. |
 | 408, 504 | Timeout |
+| 409 | A conflict on the server's side, such as a lock, that passes |
 | 500, 502, 503 | Transient server or gateway failure |
 | 400, 413, 422 | Request rejected. The body is `{"error":{"code":...,"message":...}}` on most servers |
 | other | Not expected from this API |
+
+OpenAI sends `x-should-retry: true` or `false` on some responses, to override what the status
+suggests, and names every response with `x-request-id`, as vLLM does.
 
 Not every server reports an `error` object:
 

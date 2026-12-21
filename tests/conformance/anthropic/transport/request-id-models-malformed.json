@@ -1,0 +1,21 @@
+{
+  "description": "A second page of the listing that says there is more but not where: the error carries that page's request-id, not the first's (D65).",
+  "config": {"base_url": "{server}"},
+  "server": [
+    {
+      "status": 200,
+      "headers": {"content-type": "application/json", "request-id": "req_page_1"},
+      "body": "{\"data\": [{\"type\": \"model\", \"id\": \"a\", \"display_name\": \"A\"}], \"has_more\": true, \"first_id\": \"a\", \"last_id\": \"a\"}"
+    },
+    {
+      "status": 200,
+      "headers": {"content-type": "application/json", "request-id": "req_page_2"},
+      "body": "{\"data\": [{\"type\": \"model\", \"id\": \"b\", \"display_name\": \"B\"}], \"has_more\": true}"
+    }
+  ],
+  "calls": [{"list_models": true, "expect": {"error": "protocol", "request_id": "req_page_2"}}],
+  "expect_requests": [
+    {"method": "GET", "path": "/v1/models?limit=1000"},
+    {"method": "GET", "path": "/v1/models?limit=1000&after_id=a"}
+  ]
+}

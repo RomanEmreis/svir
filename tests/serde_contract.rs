@@ -171,6 +171,20 @@ fn events_serialize_as_documented() {
 }
 
 #[test]
+fn a_request_id_serializes_only_when_there_is_one() {
+    let mut done = Completion::new(FinishReason::Stop);
+    done.request_id = Some("req_011CXa1".into());
+    assert_eq!(
+        serde_json::to_value(&done).unwrap(),
+        json!({"finish": "stop", "text": "", "request_id": "req_011CXa1"})
+    );
+
+    // Completions stored by 0.2.2 and earlier have none, and read as they were.
+    let stored: Completion = serde_json::from_value(json!({"finish": "stop"})).unwrap();
+    assert_eq!(stored, Completion::new(FinishReason::Stop));
+}
+
+#[test]
 fn signed_reasoning_and_parts_serialize_as_documented() {
     let thinking = Reasoning::new(ReasoningSource::Thinking, "plan").signature("sig");
     let redacted = Reasoning::new(ReasoningSource::RedactedThinking, "").signature("enc");

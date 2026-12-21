@@ -1,0 +1,24 @@
+{
+  "description": "A request ID that is not visible ASCII, or longer than 256 bytes, is not kept: it is shown in Display (D65).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 500,
+      "headers": {"content-type": "application/json", "x-request-id": "req 1"},
+      "body": ""
+    },
+    {
+      "status": 500,
+      "headers": {"content-type": "application/json", "x-request-id": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"},
+      "body": ""
+    }
+  ],
+  "calls": [
+    {"expect": {"error": "transport", "request_id": null}},
+    {"expect": {"error": "transport", "request_id": null}}
+  ],
+  "expect_requests": [
+    {"method": "POST", "path": "/v1/chat/completions"},
+    {"method": "POST", "path": "/v1/chat/completions"}
+  ]
+}

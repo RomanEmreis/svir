@@ -19,11 +19,11 @@ as it is returned.
 | Layer | Behavior |
 | --- | --- |
 | `Retry::connect(n)` | Retries a call whose request never reached the server (`error.is_unsent()`) |
-| `Retry::transient(n)` | Also retries retryable kinds, with backoff, honoring `Retry-After` |
+| `Retry::transient(n)` | Also retries what `error.is_retryable()` says may pass, the server's `x-should-retry` included, with backoff, honoring `retry-after-ms` and `Retry-After`; its own backoff is shortened by up to a quarter at random, unless `.jitter(false)` (D64) |
 | `Timeout::first_token(d)` | Fails with `Timeout` if nothing of the answer (text, reasoning, a piece of a tool call) arrives within `d` of the call |
 | `Timeout::idle(d)` | Fails with `Timeout` if the server is silent for `d` |
 | `Timeout::total(d)` | Fails with `Timeout` if the answer is not complete within `d` of the call |
-| `Trace` | Reports each call through `tracing` (feature `tracing`): model, timings, finish, token counts, failures; never text or the server's messages |
+| `Trace` | Reports each call through `tracing` (feature `tracing`): model, timings, request ID, finish, token counts, failures; never text or the server's messages |
 
 A retry covers a call that failed before the response started; nothing is retried inside the
 stream (D16). `client.send()` and `client.list_models()` do not pass through layers.

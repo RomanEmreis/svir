@@ -1057,6 +1057,54 @@ it was, and `error.part()` which attachment.
   that size that does not encode to the length svir measured changed. The first difference
   found is the one reported.
 
+### D64. The server's word on retrying
+
+The OpenAI and Anthropic APIs say more about retrying than the status does, and the official
+clients act on it. svir reads it into the error, so that `is_retryable()` and the `Retry` layer
+answer what the server said.
+
+- `x-should-retry: true` or `false`, case ignored, is the server's verdict for this response,
+  whatever the status. `error.is_retryable()` returns it in place of the kind's; the kind stays
+  what the status says, since that is what the caller acts on otherwise. Any other value is
+  ignored. `Error::with_retryable` sets it.
+- It widens only `Retry::transient`. `Retry::connect` promises to resend only a request that
+  never reached the server, and a response with the header did reach it.
+- `retry-after-ms`, a number of milliseconds, a decimal one too, is read before `Retry-After`,
+  so that a delay under a second is not rounded up to one or lost. It is capped at 30 seconds,
+  as `Retry-After` is (D62). One that is not a non-negative number leaves the choice to
+  `Retry-After`.
+- HTTP 409 is `Transport`: on these APIs a conflict is a lock or a concurrent update on the
+  server's side that passes, and the official clients retry it. It was `Unsupported`, which
+  never passes. 408 was `Timeout`, retryable, already.
+- The `Retry` layer shortens a backoff of its own by a random share of up to a quarter, so that
+  many clients turned away at the same moment do not all come back at the same moment. A wait
+  the server asked for is kept as it is. It is on by default; `Retry::jitter(false)` turns it
+  off, for a test that pins the waits. The randomness comes from the standard library's hasher
+  keys, which are seeded per process and differ for every hasher: enough to spread retries, and
+  no reason to add a dependency.
+
+### D65. The provider's request ID is kept
+
+Every answer from the hosted APIs carries an ID that the provider's support asks for when
+something went wrong: `request-id` from the Messages API, `x-request-id` from the OpenAI APIs and
+vLLM. svir keeps it where the caller has the answer or the failure in hand.
+
+- `Error::request_id()`, set on every error after a response arrived: a status that is not a
+  success, and a failure inside a stream that began with `200`, a stream cut short or timed out
+  included. A failure before any response has none.
+- `Completion::request_id`, absent from the serde form when unset (D22), so that an answer
+  stored with the history can still be traced, and completions stored before read as they were.
+  The client sets it; a decoder alone has no headers to read it from.
+- `EventStream::request_id()` and `RawStream::request_id()`, known once the headers have
+  arrived, before the first event: for a caller that logs as the answer streams, and a proxy.
+- The headers are read in a fixed order, `request-id` then `x-request-id`, not set by the
+  caller. An ID that is not visible ASCII, or longer than 256 bytes, is not kept.
+- The ID names a response and reveals nothing of the request, so unlike the server's message
+  (D19) and header values (D38) it is shown: in `Debug`, and in `Display` after the detail, as
+  `(request req_...)`, so that a logged error already holds what support asks for. That is
+  also why it has to be printable and short. The `Trace` layer records it.
+- With a `Retry` layer, the ID is that of the attempt whose answer or failure the caller gets.
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is

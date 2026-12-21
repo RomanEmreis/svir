@@ -10,11 +10,14 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// The longest server message kept, in bytes. Longer ones are cut on a character boundary.
 const SERVER_MESSAGE_LIMIT: usize = 4096;
 
+/// The longest request ID kept, in bytes. A longer one is not an ID worth quoting, and is dropped.
+const REQUEST_ID_LIMIT: usize = 256;
+
 /// What went wrong, in terms a caller can act on, whatever the server.
 ///
 /// [`is_retryable`](Self::is_retryable) says whether trying the same request again can succeed:
 /// `Transport`, `Timeout`, `RateLimited`, and `TruncatedStream` are; the others need a change
-/// first.
+/// first. The server can say otherwise for one response, which [`Error::is_retryable`] follows.
 ///
 /// ```
 /// use svir::ErrorKind;
@@ -26,8 +29,8 @@ const SERVER_MESSAGE_LIMIT: usize = 4096;
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ErrorKind {
-    /// The model server could not be reached, or failed transiently (HTTP 500, 502, 503, and
-    /// the Messages API's 529).
+    /// The model server could not be reached, or failed transiently (HTTP 409, 500, 502, 503,
+    /// and the Messages API's 529).
     Transport,
     /// The model server did not answer in time (a client timeout, HTTP 408, 504).
     Timeout,
@@ -99,8 +102,8 @@ impl ErrorKind {
 /// is one, is available through [`server_message`](Self::server_message) and left out of
 /// `Display` and `Debug`, so it cannot reach a log or a journal by accident.
 ///
-/// A caller acts on its [`kind`](Self::kind); `Display` is the kind's description, and the
-/// detail after it.
+/// A caller acts on its [`kind`](Self::kind); `Display` is the kind's description, the detail
+/// after it, and the provider's [request ID](Self::request_id) when there is one.
 ///
 /// ```
 /// use std::time::Duration;
@@ -127,6 +130,10 @@ pub struct Error {
     unsent: bool,
     /// The message and the part of the request the failure is about.
     part: Option<(usize, usize)>,
+    /// What the server said of retrying, in place of the kind's verdict.
+    retryable: Option<bool>,
+    /// The provider's ID of the response.
+    request_id: Option<Box<str>>,
 }
 
 impl Error {
@@ -142,6 +149,8 @@ impl Error {
             source: None,
             unsent: false,
             part: None,
+            retryable: None,
+            request_id: None,
         }
     }
 
@@ -200,14 +209,37 @@ impl Error {
         self
     }
 
+    /// Sets whether trying the same request again can succeed, in place of what the kind says:
+    /// what the server said of it, with `x-should-retry`. The kind stays as it is.
+    pub fn with_retryable(mut self, retryable: bool) -> Self {
+        self.retryable = Some(retryable);
+        self
+    }
+
+    /// Adds the provider's ID of the response, which its support asks for. An ID that is not
+    /// visible ASCII, or is longer than 256 bytes, is not kept.
+    pub fn with_request_id(mut self, id: impl Into<String>) -> Self {
+        let id = id.into();
+        self.request_id = is_request_id(&id).then(|| id.into_boxed_str());
+        self
+    }
+
     /// Returns what went wrong.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
-    /// Returns whether trying the same request again can succeed, by the error's kind.
+    /// Returns whether trying the same request again can succeed: what the server said, with
+    /// `x-should-retry`, if it did, and otherwise what the error's kind says.
+    ///
+    /// ```
+    /// use svir::{Error, ErrorKind};
+    ///
+    /// assert!(Error::new(ErrorKind::Transport).is_retryable());
+    /// assert!(!Error::new(ErrorKind::Transport).with_retryable(false).is_retryable());
+    /// ```
     pub fn is_retryable(&self) -> bool {
-        self.kind.is_retryable()
+        self.retryable.unwrap_or(self.kind.is_retryable())
     }
 
     /// Returns whether the request never reached the server: the connection could not be
@@ -227,7 +259,7 @@ impl Error {
     }
 
     /// Returns how long the server asked to wait before trying again, if it said, with
-    /// `Retry-After`: at most 30 seconds.
+    /// `retry-after-ms` or `Retry-After`: at most 30 seconds.
     pub fn retry_after(&self) -> Option<Duration> {
         self.retry_after
     }
@@ -255,6 +287,30 @@ impl Error {
     pub fn part(&self) -> Option<(usize, usize)> {
         self.part
     }
+
+    /// Returns the provider's ID of the response, which its support asks for when something went
+    /// wrong: its `request-id` or `x-request-id` header. Set on every error after a response
+    /// arrived, an error inside the stream included; `None` before one, or when the server sends
+    /// none.
+    ///
+    /// The ID reveals nothing of the request, so it is shown in `Display` and `Debug`.
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
+
+    /// Adds the request ID of the response the error came with, unless it already has one.
+    #[cfg(feature = "client")]
+    pub(crate) fn or_request_id(mut self, id: Option<&str>) -> Self {
+        if self.request_id.is_none() {
+            self.request_id = id.map(Box::from);
+        }
+        self
+    }
+}
+
+/// Whether a request ID is kept: visible ASCII, and not too long to be an ID.
+pub(crate) fn is_request_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= REQUEST_ID_LIMIT && id.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 impl From<ErrorKind> for Error {
@@ -268,6 +324,9 @@ impl fmt::Display for Error {
         f.write_str(self.kind.describe())?;
         if let Some(detail) = &self.detail {
             write!(f, ": {detail}")?;
+        }
+        if let Some(id) = &self.request_id {
+            write!(f, " (request {id})")?;
         }
         Ok(())
     }
@@ -297,6 +356,12 @@ impl fmt::Debug for Error {
         }
         if let Some(part) = &self.part {
             out.field("part", part);
+        }
+        if let Some(retryable) = &self.retryable {
+            out.field("retryable", retryable);
+        }
+        if let Some(id) = &self.request_id {
+            out.field("request_id", id);
         }
         if let Some(source) = &self.source {
             out.field("source", source);
@@ -396,6 +461,67 @@ mod tests {
         );
         assert!(format!("{error:?}").contains("part: (3, 1)"));
         assert_eq!(Error::new(ErrorKind::Attachment).part(), None);
+    }
+
+    #[test]
+    fn the_server_can_say_otherwise_than_the_kind() {
+        let error = Error::new(ErrorKind::Transport).with_retryable(false);
+        assert!(!error.is_retryable());
+        assert_eq!(error.kind(), ErrorKind::Transport);
+        assert!(format!("{error:?}").contains("retryable: false"));
+
+        let error = Error::new(ErrorKind::Unsupported).with_retryable(true);
+        assert!(error.is_retryable());
+        assert!(!Error::new(ErrorKind::Unsupported).is_retryable());
+    }
+
+    #[test]
+    fn the_request_id_is_kept_and_shown() {
+        let error = Error::new(ErrorKind::Transport)
+            .with_detail("HTTP 500")
+            .with_request_id("req_011CXa1");
+
+        assert_eq!(error.request_id(), Some("req_011CXa1"));
+        assert_eq!(
+            error.to_string(),
+            "could not reach the model server: HTTP 500 (request req_011CXa1)"
+        );
+        assert!(format!("{error:?}").contains("request_id: \"req_011CXa1\""));
+
+        let bare = Error::new(ErrorKind::Server).with_request_id("req_1");
+        assert_eq!(
+            bare.to_string(),
+            "the model server failed while answering (request req_1)"
+        );
+    }
+
+    #[test]
+    fn an_unusable_request_id_is_not_kept() {
+        let id = |id: &str| {
+            Error::new(ErrorKind::Server)
+                .with_request_id(id)
+                .request_id()
+                .map(str::to_owned)
+        };
+
+        assert_eq!(id("req 1"), None);
+        assert_eq!(id("req\n1"), None);
+        assert_eq!(id("req_\u{e9}"), None);
+        assert_eq!(id(""), None);
+        assert_eq!(id(&"r".repeat(257)), None);
+        assert_eq!(id(&"r".repeat(256)).map(|id| id.len()), Some(256));
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn a_request_id_already_set_stays() {
+        let error = Error::new(ErrorKind::Server)
+            .with_request_id("first")
+            .or_request_id(Some("second"));
+        assert_eq!(error.request_id(), Some("first"));
+
+        let error = Error::new(ErrorKind::Server).or_request_id(Some("second"));
+        assert_eq!(error.request_id(), Some("second"));
     }
 
     #[test]

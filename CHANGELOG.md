@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.2.3
+
+### Added
+
+* **The server's word on retrying**: `x-should-retry: true` or `false`
+  decides `error.is_retryable()`, and so what `Retry::transient` retries,
+  whatever the status; the kind stays what the status says (D64).
+  `Error::with_retryable` sets it. `Retry::connect` still resends only what
+  never reached the server.
+* **`retry-after-ms`**: `error.retry_after()` reads a delay in milliseconds,
+  a decimal one too, before `Retry-After`, capped at 30 seconds (D64).
+* **Jitter in `Retry`**: a backoff of the layer's own is shortened by a
+  random share of up to a quarter, so that clients turned away together do
+  not come back together. A wait the server asked for is kept as it is.
+  `Retry::jitter(false)` turns it off (D64).
+* **The provider's request ID**: `Error::request_id()`, on every error after
+  a response arrived, inside the stream too; `Completion::request_id`, absent
+  from the serde form when unset; and `EventStream::request_id()` and
+  `RawStream::request_id()`, before the first event. It is read from
+  `request-id` or `x-request-id`, and the `Trace` layer records it (D65).
+
+### Changed
+
+* **HTTP 409 is `Transport`**, retryable: a conflict on the server's side
+  that passes, as the official clients treat it. It was `Unsupported` (D64).
+* **An error's `Display` ends with its request ID**, when it has one:
+  `could not reach the model server: HTTP 500 (request req_123)` (D65).
+* **`Retry`'s backoff is jittered by default** (D64): the waits are no longer
+  exactly 500 ms, 1 s, 2 s, and so on, unless `.jitter(false)`.
+
 ## 0.2.2
 
 ### Added

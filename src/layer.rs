@@ -30,6 +30,7 @@
 
 use std::{
     future::Future,
+    hash::{BuildHasher, RandomState},
     pin::Pin,
     time::{Duration, Instant},
 };
@@ -41,6 +42,9 @@ use crate::{
 
 /// A retry waits at most this long, whatever the server asked for.
 const BACKOFF_LIMIT: Duration = Duration::from_secs(30);
+
+/// The most jitter takes off a backoff, as a share of it (D64).
+const JITTER: f64 = 0.25;
 
 /// Middleware around a call.
 ///
@@ -151,8 +155,11 @@ where
 /// Retries a call that failed before the server began to answer.
 ///
 /// Once the answer has started, nothing is retried: the caller would see the same text twice.
-/// A retry waits as long as the server asked (`Retry-After`), or else 500 ms, doubling each
-/// time, and never more than 30 seconds. The last attempt's failure is the call's.
+/// A retry waits as long as the server asked (`retry-after-ms` or `Retry-After`), or else
+/// 500 ms, doubling each time, and never more than 30 seconds. A backoff of its own, not a wait
+/// the server asked for, is shortened by a random share of up to a quarter, so that clients
+/// turned away at the same moment do not all come back at the same moment; see
+/// [`jitter`](Self::jitter). The last attempt's failure is the call's.
 ///
 /// ```
 /// use std::time::Duration;
@@ -164,11 +171,12 @@ where
 ///     .build()?;
 /// # Ok::<(), svir::Error>(())
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Retry {
     retries: u32,
     transient: bool,
     backoff: Duration,
+    jitter: bool,
 }
 
 impl Retry {
@@ -180,13 +188,15 @@ impl Retry {
             retries,
             transient: false,
             backoff: Duration::from_millis(500),
+            jitter: true,
         }
     }
 
     /// Creates a layer that retries, up to `retries` times, any failure that may pass, as
     /// [`Error::is_retryable`](crate::Error::is_retryable) says: a connection that could not be
-    /// made or broke, a timeout, a rate limit, or a server that failed transiently (HTTP 500,
-    /// 502, 503, 529). An error the server reported inside the stream is not retried.
+    /// made or broke, a timeout, a rate limit, or a server that failed transiently (HTTP 409,
+    /// 500, 502, 503, 529). A server's `x-should-retry` decides over the status, either way. An
+    /// error the server reported inside the stream is not retried.
     pub fn transient(retries: u32) -> Self {
         Self {
             transient: true,
@@ -201,9 +211,47 @@ impl Retry {
         self
     }
 
+    /// Sets whether a backoff of the layer's own is shortened by a random share of up to a
+    /// quarter, on by default. A wait the server asked for is kept as it is either way. Off,
+    /// the waits are exactly 500 ms, 1 s, 2 s, and so on, as a test that pins them needs.
+    ///
+    /// ```
+    /// use svir::layer::Retry;
+    ///
+    /// let exact = Retry::transient(3).jitter(false);
+    /// # let _ = exact;
+    /// ```
+    pub fn jitter(mut self, jitter: bool) -> Self {
+        self.jitter = jitter;
+        self
+    }
+
     fn covers(&self, error: &Error) -> bool {
         error.is_unsent() || (self.transient && error.is_retryable())
     }
+
+    /// How long to wait after `error`, with `backoff` the layer's own wait at this point.
+    fn wait(&self, error: &Error, backoff: Duration) -> Duration {
+        let wait = match error.retry_after() {
+            Some(asked) => asked,
+            None if self.jitter => jittered(backoff, random()),
+            None => backoff,
+        };
+
+        wait.min(BACKOFF_LIMIT)
+    }
+}
+
+/// `backoff` less a share of it, up to a quarter, that `random` picks.
+fn jittered(backoff: Duration, random: u64) -> Duration {
+    let share = (random as f64 / u64::MAX as f64) * JITTER;
+    backoff.mul_f64(1.0 - share)
+}
+
+/// A random number, good enough to spread retries and no more: std seeds each hasher's keys
+/// differently, so hashing the same value with a new one gives a new number.
+fn random() -> u64 {
+    RandomState::new().hash_one(Instant::now())
 }
 
 impl<B: Backend> Layer<B> for Retry {
@@ -216,8 +264,7 @@ impl<B: Backend> Layer<B> for Retry {
                 Err(error) => return Err(error),
             };
 
-            let wait = error.retry_after().unwrap_or(backoff).min(BACKOFF_LIMIT);
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep(self.wait(&error, backoff)).await;
             backoff = backoff.saturating_mul(2).min(BACKOFF_LIMIT);
         }
 
@@ -303,9 +350,9 @@ impl<B: Backend> Layer<B> for Timeout {
 }
 
 /// Reports each call through `tracing` (feature `tracing`): the model and the number of messages
-/// going in; how long the response took to start, how the answer finished, its token counts, and
-/// any failure coming back. It never records text, reasoning, tool arguments, or the server's
-/// messages.
+/// going in; how long the response took to start, the provider's request ID, how the answer
+/// finished, its token counts, and any failure coming back. It never records text, reasoning,
+/// tool arguments, or the server's messages.
 ///
 /// A call is reported at `debug` as it starts, a complete answer at `info`, and a failure at
 /// `warn`.
@@ -336,6 +383,7 @@ impl<B: Backend> Layer<B> for Trace {
                 tracing::warn!(
                     model = %model,
                     kind = ?error.kind(),
+                    request_id = error.request_id(),
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "request failed"
                 );
@@ -344,6 +392,7 @@ impl<B: Backend> Layer<B> for Trace {
         };
         tracing::debug!(
             model = %model,
+            request_id = stream.request_id(),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "response started"
         );
@@ -352,6 +401,7 @@ impl<B: Backend> Layer<B> for Trace {
             Ok(Event::Completed(done)) => tracing::info!(
                 model = %model,
                 finish = ?done.finish,
+                request_id = done.request_id.as_deref(),
                 input_tokens = done.usage.map(|usage| usage.input),
                 output_tokens = done.usage.map(|usage| usage.output),
                 elapsed_ms = started.elapsed().as_millis() as u64,
@@ -360,10 +410,59 @@ impl<B: Backend> Layer<B> for Trace {
             Err(error) => tracing::warn!(
                 model = %model,
                 kind = ?error.kind(),
+                request_id = error.request_id(),
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "answer failed"
             ),
             Ok(_) => {}
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn jitter_takes_off_at_most_a_quarter() {
+        assert_eq!(jittered(SECOND, 0), SECOND);
+        assert_eq!(jittered(SECOND, u64::MAX), Duration::from_millis(750));
+
+        let half = jittered(SECOND, u64::MAX / 2);
+        assert!(half > Duration::from_millis(870) && half < Duration::from_millis(880));
+    }
+
+    #[test]
+    fn jitter_spreads_the_waits() {
+        let retry = Retry::transient(1);
+        let error = Error::new(ErrorKind::Transport);
+        let waits: Vec<_> = (0..32).map(|_| retry.wait(&error, SECOND)).collect();
+
+        assert!(
+            waits
+                .iter()
+                .all(|wait| *wait > Duration::from_millis(749) && *wait <= SECOND)
+        );
+        assert!(waits.iter().any(|wait| *wait != waits[0]), "{waits:?}");
+    }
+
+    #[test]
+    fn a_wait_the_server_asked_for_is_kept() {
+        let retry = Retry::transient(1);
+        let asked = Error::new(ErrorKind::RateLimited).with_retry_after(2 * SECOND);
+        assert_eq!(retry.wait(&asked, SECOND), 2 * SECOND);
+
+        let long = Error::new(ErrorKind::RateLimited).with_retry_after(90 * SECOND);
+        assert_eq!(retry.wait(&long, SECOND), BACKOFF_LIMIT);
+    }
+
+    #[test]
+    fn without_jitter_the_backoff_is_exact() {
+        let retry = Retry::transient(1).jitter(false);
+        let error = Error::new(ErrorKind::Transport);
+        assert_eq!(retry.wait(&error, SECOND), SECOND);
+        assert_eq!(retry.wait(&error, 60 * SECOND), BACKOFF_LIMIT);
     }
 }

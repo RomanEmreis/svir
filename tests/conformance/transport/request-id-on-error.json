@@ -1,0 +1,13 @@
+{
+  "description": "The x-request-id of a response that is not a success is kept on the error (D65).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 500,
+      "headers": {"content-type": "application/json", "x-request-id": "req_8f3a2c"},
+      "body": "{\"error\":{\"code\":\"internal\",\"message\":\"secret-server-detail\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "transport", "retryable": true, "status": 500, "request_id": "req_8f3a2c"}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

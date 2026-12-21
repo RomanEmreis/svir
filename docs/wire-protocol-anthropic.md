@@ -161,7 +161,9 @@ Errors are JSON: `{"type": "error", "error": {"type", "message"}, "request_id"}`
 | 504 | `timeout_error` | |
 | 529 | `overloaded_error` | Retryable. |
 
-A response may carry `x-should-retry: true` or `false`.
+A response may carry `x-should-retry: true` or `false`, and `retry-after-ms` next to
+`retry-after`. Every response, a success included, carries its ID in `request-id`, the same as
+the error body's `request_id`; a 409 is a conflict that passes, and the API's clients retry it.
 
 ## 6. Observed servers
 

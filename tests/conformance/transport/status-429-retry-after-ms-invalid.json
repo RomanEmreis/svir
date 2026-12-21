@@ -1,0 +1,13 @@
+{
+  "description": "A retry-after-ms that is not a number of milliseconds is ignored, and Retry-After is read instead (D64).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 429,
+      "headers": {"content-type": "application/json", "retry-after-ms": "-5", "retry-after": "2"},
+      "body": "{\"error\":{\"code\":\"rate_limit\",\"message\":\"slow down\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "rate_limited", "retryable": true, "retry_after_ms": 2000}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

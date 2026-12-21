@@ -1,0 +1,13 @@
+{
+  "description": "x-should-retry: true makes a rejected request retryable; the kind stays what the status says (D64).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 400,
+      "headers": {"content-type": "application/json", "x-should-retry": "True"},
+      "body": "{\"error\":{\"code\":\"busy\",\"message\":\"try again\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "unsupported", "retryable": true, "status": 400, "message": "try again"}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

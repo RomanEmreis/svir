@@ -104,6 +104,95 @@ async fn retry_transient_retries_what_may_pass_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn retry_transient_follows_the_servers_verdict() {
+    // Retryable by its status, but the server says not to; then a conflict, which passes.
+    let script = Script::new([Reply::status(503).header("x-should-retry", "false"), pong()]);
+    let client = script
+        .client()
+        .layer(Retry::transient(5).backoff(MS))
+        .build()
+        .unwrap();
+    let error = client.complete(request()).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Transport);
+    assert!(!error.is_retryable());
+    assert_eq!(script.calls(), 1);
+
+    let script = Script::new([
+        Reply::status(400).header("x-should-retry", "true"),
+        Reply::status(409),
+        pong(),
+    ]);
+    let client = script
+        .client()
+        .layer(Retry::transient(5).backoff(MS))
+        .build()
+        .unwrap();
+    assert_eq!(client.complete(request()).await.unwrap().text, "pong");
+    assert_eq!(script.calls(), 3);
+}
+
+#[tokio::test]
+async fn retry_connect_is_not_widened_by_the_server() {
+    // The request reached the server: `connect` promises only requests that never did.
+    let script = Script::new([Reply::status(400).header("x-should-retry", "true"), pong()]);
+    let client = script
+        .client()
+        .layer(Retry::connect(3).backoff(MS))
+        .build()
+        .unwrap();
+
+    let error = client.complete(request()).await.unwrap_err();
+    assert!(error.is_retryable());
+    assert_eq!(script.calls(), 1);
+}
+
+#[tokio::test]
+async fn the_request_id_is_the_last_attempts() {
+    let script = Script::new([
+        Reply::status(503).header("x-request-id", "req_1"),
+        pong().header("x-request-id", "req_2"),
+    ]);
+    let client = script
+        .client()
+        .layer(Retry::transient(1).backoff(MS))
+        .build()
+        .unwrap();
+
+    let stream = client.stream(request()).await.unwrap();
+    assert_eq!(stream.request_id(), Some("req_2"));
+    let done = stream.completion().await.unwrap();
+    assert_eq!(done.request_id.as_deref(), Some("req_2"));
+
+    let script = Script::new([Reply::status(503).header("x-request-id", "req_3")]);
+    let client = script.client().build().unwrap();
+    let error = client.complete(request()).await.unwrap_err();
+    assert_eq!(error.request_id(), Some("req_3"));
+    assert!(error.to_string().ends_with("(request req_3)"), "{error}");
+}
+
+#[tokio::test]
+async fn a_raw_stream_that_stalls_names_its_response() {
+    // `send` passes no layers and no decoder: the raw stream itself names the response.
+    let reply = Reply::sse("data: {}\n\n")
+        .header("x-request-id", "req_4")
+        .stall();
+    let script = Script::new([reply]);
+    let client = script.client().idle_timeout(ms(50)).build().unwrap();
+
+    let mut raw = client.send(request()).await.unwrap();
+    assert_eq!(raw.request_id(), Some("req_4"));
+    let error = loop {
+        match raw.next().await {
+            Some(Ok(_)) => continue,
+            Some(Err(error)) => break error,
+            None => panic!("the stream ended without an error"),
+        }
+    };
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert_eq!(error.request_id(), Some("req_4"));
+}
+
+#[tokio::test]
 async fn retry_gives_up_after_its_retries() {
     let script = Script::new([Reply::refuse(), Reply::refuse(), Reply::refuse(), pong()]);
     let client = script

@@ -1,0 +1,13 @@
+{
+  "description": "x-should-retry: false makes a transient status not retryable; the kind stays what the status says (D64).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 503,
+      "headers": {"content-type": "application/json", "x-should-retry": "false"},
+      "body": "{\"error\":{\"code\":\"unavailable\",\"message\":\"secret-server-detail\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "transport", "retryable": false, "status": 503}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

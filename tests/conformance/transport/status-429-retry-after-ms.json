@@ -1,0 +1,13 @@
+{
+  "description": "retry-after-ms is read before Retry-After: it can ask for less than a second (D64).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 429,
+      "headers": {"content-type": "application/json", "retry-after-ms": "1500", "retry-after": "2"},
+      "body": "{\"error\":{\"code\":\"rate_limit\",\"message\":\"slow down\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "rate_limited", "retryable": true, "retry_after_ms": 1500}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

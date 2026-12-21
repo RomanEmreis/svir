@@ -1,0 +1,25 @@
+{
+  "description": "The Responses API names its request ID x-request-id: it is on the completion (D65).",
+  "config": {"base_url": "{server}"},
+  "server": [
+    {
+      "status": 200,
+      "headers": {"content-type": "text/event-stream", "x-request-id": "req_5d1e"},
+      "body_file": "../decoder/text.sse"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "completion": {
+          "finish": "stop",
+          "text": "Rivers meander.",
+          "parts": [{"text": "Rivers meander."}],
+          "usage": {"input": 20, "output": 8, "total": 28, "reasoning": 0},
+          "request_id": "req_5d1e"
+        }
+      }
+    }
+  ],
+  "expect_requests": [{"method": "POST", "path": "/v1/responses"}]
+}
