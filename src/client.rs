@@ -419,24 +419,29 @@ impl<B: Backend> Client<B> {
         url: String,
         read: fn(&Value) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let inner = &self.inner;
         let request = self.request(Method::Get, url, None);
         let mut response = self.exchange(request).await?;
 
         // Every failure from here on came with the response, and names it (D65).
-        let received = async {
-            if !(200..300).contains(&response.status) {
-                return Err(self.rejected(&mut response).await);
-            }
+        self.read_listing(&mut response, read)
+            .await
+            .map_err(|error| error.or_request_id(status::request_id(&response).as_deref()))
+    }
 
-            let wait = inner.idle.unwrap_or(IDLE_TIMEOUT);
-            let body = read_some(&mut response.body, inner.limits.wire_bytes, wait).await;
-            let listing = serde_json::from_slice(&body).map_err(|_| malformed())?;
-            read(&listing)
-        };
-        let result = received.await;
+    /// What `read` makes of a response's JSON, once it is known to be a success.
+    async fn read_listing<T>(
+        &self,
+        response: &mut HttpResponse<B::Body>,
+        read: fn(&Value) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.succeeded(response).await?;
 
-        result.map_err(|error| error.or_request_id(status::request_id(&response).as_deref()))
+        let inner = &self.inner;
+        let wait = inner.idle.unwrap_or(IDLE_TIMEOUT);
+        let body = read_some(&mut response.body, inner.limits.wire_bytes, wait).await;
+        let listing = serde_json::from_slice(&body).map_err(|_| malformed())?;
+
+        read(&listing)
     }
 
     /// Opens the answer stream, learning on the way whether the server takes optional fields.
@@ -518,21 +523,22 @@ impl<B: Backend> Client<B> {
         // Every failure from here on came with the response, and names it (D65). The stream
         // names its own.
         let id = status::request_id(&response);
-        let received = async {
-            if !(200..300).contains(&response.status) {
-                return Err(self.rejected(&mut response).await);
-            }
-            if !status::is_event_stream(response.header(CONTENT_TYPE.as_str())) {
-                return Err(Error::new(ErrorKind::Unsupported)
-                    .with_detail("the response is not an event stream"));
-            }
-            Ok(())
-        };
-        received
+        self.accept_stream(&mut response)
             .await
             .map_err(|error| error.or_request_id(id.as_deref()))?;
 
         Ok(RawStream::new(response.body, inner.idle, id))
+    }
+
+    /// Whether a response is the answer stream: a success, and an event stream.
+    async fn accept_stream(&self, response: &mut HttpResponse<B::Body>) -> Result<(), Error> {
+        self.succeeded(response).await?;
+        if !status::is_event_stream(response.header(CONTENT_TYPE.as_str())) {
+            return Err(Error::new(ErrorKind::Unsupported)
+                .with_detail("the response is not an event stream"));
+        }
+
+        Ok(())
     }
 
     fn request(&self, method: Method, url: String, body: Option<HttpBody>) -> HttpRequest {
@@ -575,9 +581,13 @@ impl<B: Backend> Client<B> {
         }
     }
 
-    /// The error for a response that is not a success, with as much of its body as is worth
-    /// waiting for.
-    async fn rejected(&self, response: &mut HttpResponse<B::Body>) -> Error {
+    /// Whether a response is a success; if not, the error it stands for, read from as much of its
+    /// body as is worth waiting for.
+    async fn succeeded(&self, response: &mut HttpResponse<B::Body>) -> Result<(), Error> {
+        if (200..300).contains(&response.status) {
+            return Ok(());
+        }
+
         let wait = if status::kind_is_in_body(response.status) {
             self.inner.idle.unwrap_or(IDLE_TIMEOUT)
         } else {
@@ -590,7 +600,7 @@ impl<B: Backend> Client<B> {
         if let Some(retryable) = status::should_retry(response) {
             error = error.with_retryable(retryable);
         }
-        error
+        Err(error)
     }
 }
 
