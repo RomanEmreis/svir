@@ -150,6 +150,9 @@ Errors are JSON, as for Chat Completions: `{"error": {"message", "type", "param"
 | 500 | A server error. |
 | 503 | `service_unavailable_error`, `server_is_overloaded`. |
 
+The retry headers and the request ID are those of Chat Completions: `retry-after-ms` next to
+`Retry-After`, `x-should-retry`, and `x-request-id` on every response.
+
 ## 5. Observed servers
 
 ### 5.1 LM Studio

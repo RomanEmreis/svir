@@ -55,6 +55,7 @@ fn failed(error: &Error, text: &str, reasoning: &str) -> Value {
         "retryable": error.is_retryable(),
         "retry_after_ms": error.retry_after().map(|delay| delay.as_millis() as u64),
         "status": error.status(),
+        "request_id": error.request_id(),
         "message": error.server_message(),
         "partial": {"text": text, "reasoning": reasoning},
     })
@@ -177,7 +178,13 @@ fn compare(expected: &Value, got: &Value, elapsed: Duration) -> Vec<String> {
             return diffs;
         }
 
-        for field in ["retryable", "retry_after_ms", "status", "message"] {
+        for field in [
+            "retryable",
+            "retry_after_ms",
+            "status",
+            "request_id",
+            "message",
+        ] {
             if let Some(want) = expected.get(field) {
                 if &got[field] != want {
                     diffs.push(format!("{field} {} != {want}", got[field]));

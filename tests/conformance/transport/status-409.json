@@ -1,0 +1,13 @@
+{
+  "description": "409 is a conflict on the server's side that can pass: a transient transport failure, as the official clients treat it (D64).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 409,
+      "headers": {"content-type": "application/json"},
+      "body": "{\"error\":{\"code\":\"conflict\",\"message\":\"secret-server-detail\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "transport", "retryable": true, "status": 409}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

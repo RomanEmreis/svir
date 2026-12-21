@@ -2,15 +2,29 @@
 
 use std::time::{Duration, SystemTime};
 
+use hyper::header::{DATE, RETRY_AFTER};
 use serde_json::Value;
 
 use crate::{
-    Error, ErrorKind, date, overflow,
+    Error, ErrorKind, date, error,
+    http::HttpResponse,
+    overflow,
     wire::{CODE, ERROR, MESSAGE},
 };
 
 /// A retry delay the server asks for is honored up to this.
 const RETRY_AFTER_LIMIT: Duration = Duration::from_secs(30);
+
+/// The retry delay in milliseconds, which the OpenAI and Anthropic APIs may send next to
+/// `Retry-After` or in its place (D64).
+const RETRY_AFTER_MS: &str = "retry-after-ms";
+
+/// The server's own verdict on retrying, `true` or `false`, whatever the status (D64).
+const SHOULD_RETRY: &str = "x-should-retry";
+
+/// The headers a provider names the response by, in the order they are read: the Messages
+/// API's, then the OpenAI APIs' (D65).
+const REQUEST_ID: [&str; 2] = ["request-id", "x-request-id"];
 
 /// The `error.code` of a prompt the server's content filter blocked.
 const FILTERED: &str = "content_filter";
@@ -32,9 +46,50 @@ pub(crate) fn kind_is_in_body(status: u16) -> bool {
     matches!(status, 400 | 413 | 422)
 }
 
-/// The delay a response's `Retry-After` asks for, given its `Date` (D62).
-pub(crate) fn retry_after(value: Option<&str>, date: Option<&str>) -> Option<Duration> {
-    delay(value?, date, SystemTime::now())
+/// The delay a response asks for: its `retry-after-ms`, or else its `Retry-After`, given its
+/// `Date` (D62, D64).
+pub(crate) fn retry_after<B>(response: &HttpResponse<B>) -> Option<Duration> {
+    response
+        .header(RETRY_AFTER_MS)
+        .and_then(milliseconds)
+        .or_else(|| {
+            let value = response.header(RETRY_AFTER.as_str())?;
+            delay(value, response.header(DATE.as_str()), SystemTime::now())
+        })
+}
+
+/// A `retry-after-ms`: a number of milliseconds, a decimal one too, capped at 30 seconds.
+fn milliseconds(value: &str) -> Option<Duration> {
+    let millis = value.trim().parse::<f64>().ok()?;
+    if !millis.is_finite() || millis < 0.0 {
+        return None;
+    }
+
+    let limit = RETRY_AFTER_LIMIT.as_secs_f64();
+    Some(Duration::from_secs_f64((millis / 1000.0).min(limit)))
+}
+
+/// What a response's `x-should-retry` says, if it says `true` or `false` (D64).
+pub(crate) fn should_retry<B>(response: &HttpResponse<B>) -> Option<bool> {
+    let value = response.header(SHOULD_RETRY)?.trim();
+    if value.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The provider's ID of a response, the first of its ID headers that is usable (D65). Checked
+/// before it is copied, so that only an ID that is kept allocates.
+pub(crate) fn request_id<B>(response: &HttpResponse<B>) -> Option<Box<str>> {
+    REQUEST_ID
+        .iter()
+        .filter_map(|name| response.header(name))
+        .map(str::trim)
+        .find(|id| error::is_request_id(id))
+        .map(Box::from)
 }
 
 /// A `Retry-After` in seconds, or as an HTTP date counted from the response's `Date`, which
@@ -92,8 +147,8 @@ pub(crate) fn classify(status: u16, retry_after: Option<Duration>, body: &[u8]) 
         401 | 403 => ErrorKind::Authentication,
         429 => ErrorKind::RateLimited,
         408 | 504 => ErrorKind::Timeout,
-        // 529 is the Messages API's overload.
-        500 | 502 | 503 | 529 => ErrorKind::Transport,
+        // A conflict on the server's side passes (D64); 529 is the Messages API's overload.
+        409 | 500 | 502 | 503 | 529 => ErrorKind::Transport,
         400 | 413 | 422 if filtered() => ErrorKind::ContentFilter,
         400 | 413 | 422 if overflowed() => ErrorKind::ContextOverflow,
         _ => ErrorKind::Unsupported,
@@ -144,7 +199,7 @@ mod tests {
         assert_eq!(kind(429, ""), ErrorKind::RateLimited);
         assert_eq!(kind(408, ""), ErrorKind::Timeout);
         assert_eq!(kind(504, ""), ErrorKind::Timeout);
-        for status in [500, 502, 503, 529] {
+        for status in [409, 500, 502, 503, 529] {
             assert_eq!(kind(status, ""), ErrorKind::Transport);
         }
         for status in [307, 404, 400, 422] {
@@ -271,10 +326,70 @@ mod tests {
         assert_eq!(classify(429, None, b"").retry_after(), None);
 
         // No Retry-After is no delay, whatever the Date says.
+        let dated = response(&[("date", "Sun, 06 Nov 1994 08:00:00 GMT")]);
+        assert_eq!(retry_after(&dated), None);
+    }
+
+    /// A response with these headers and no body.
+    fn response(headers: &[(&str, &str)]) -> HttpResponse<()> {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        HttpResponse::new(429, headers, ())
+    }
+
+    #[test]
+    fn retry_after_ms_comes_first() {
+        let delay = |headers: &[(&str, &str)]| retry_after(&response(headers));
+
         assert_eq!(
-            retry_after(None, Some("Sun, 06 Nov 1994 08:00:00 GMT")),
-            None
+            delay(&[("retry-after-ms", "1500"), ("retry-after", "2")]),
+            Some(Duration::from_millis(1500))
         );
+        assert_eq!(
+            delay(&[("retry-after-ms", " 250.75 ")]),
+            Some(Duration::from_micros(250_750))
+        );
+        assert_eq!(delay(&[("retry-after-ms", "0")]), Some(Duration::ZERO));
+        assert_eq!(delay(&[("retry-after-ms", "120000")]), Some(30 * SECOND));
+        assert_eq!(delay(&[("retry-after-ms", "1e400")]), None);
+
+        // One that is not a number of milliseconds leaves the choice to Retry-After.
+        for bad in ["-5", "soon", "", "NaN", "inf"] {
+            let headers = [("retry-after-ms", bad), ("retry-after", "2")];
+            assert_eq!(delay(&headers), Some(2 * SECOND), "{bad}");
+        }
+    }
+
+    #[test]
+    fn should_retry_is_true_or_false() {
+        let verdict = |value| should_retry(&response(&[("x-should-retry", value)]));
+
+        assert_eq!(verdict("true"), Some(true));
+        assert_eq!(verdict(" TRUE "), Some(true));
+        assert_eq!(verdict("false"), Some(false));
+        assert_eq!(verdict("1"), None);
+        assert_eq!(verdict(""), None);
+        assert_eq!(should_retry(&response(&[])), None);
+    }
+
+    #[test]
+    fn the_request_id_is_read_from_either_header() {
+        let id = |headers: &[(&str, &str)]| request_id(&response(headers)).map(String::from);
+
+        assert_eq!(id(&[("request-id", "req_1")]).as_deref(), Some("req_1"));
+        assert_eq!(id(&[("x-request-id", " req_2 ")]).as_deref(), Some("req_2"));
+        assert_eq!(
+            id(&[("x-request-id", "req_2"), ("request-id", "req_1")]).as_deref(),
+            Some("req_1")
+        );
+        // An unusable one gives way to the other.
+        assert_eq!(
+            id(&[("request-id", "req 1"), ("x-request-id", "req_2")]).as_deref(),
+            Some("req_2")
+        );
+        assert_eq!(id(&[]), None);
     }
 
     #[test]

@@ -1,0 +1,25 @@
+{
+  "description": "An error inside a stream that began with 200 carries the response's x-request-id, and so does a stream cut short (D29, D65).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 200,
+      "headers": {"content-type": "text/event-stream", "x-request-id": "req_1"},
+      "body": "event: error\ndata: {\"error\":{\"message\":\"The number of tokens to keep from the initial prompt is greater than the context length.\"}}\n\n"
+    },
+    {
+      "status": 200,
+      "headers": {"content-type": "text/event-stream", "x-request-id": "req_2"},
+      "body_file": "../decoder/final.sse",
+      "cut_before": "data: [DONE]"
+    }
+  ],
+  "calls": [
+    {"expect": {"error": "context_overflow", "status": null, "request_id": "req_1"}},
+    {"expect": {"error": "truncated_stream", "status": null, "request_id": "req_2", "partial": {"text": "42"}}}
+  ],
+  "expect_requests": [
+    {"method": "POST", "path": "/v1/chat/completions"},
+    {"method": "POST", "path": "/v1/chat/completions"}
+  ]
+}

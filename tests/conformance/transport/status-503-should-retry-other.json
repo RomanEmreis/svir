@@ -1,0 +1,13 @@
+{
+  "description": "An x-should-retry that is neither true nor false is ignored: the kind decides (D64).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 503,
+      "headers": {"content-type": "application/json", "x-should-retry": "maybe"},
+      "body": "{\"error\":{\"code\":\"unavailable\",\"message\":\"secret-server-detail\"}}"
+    }
+  ],
+  "calls": [{"expect": {"error": "transport", "retryable": true, "status": 503}}],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

@@ -1,0 +1,19 @@
+{
+  "description": "The x-request-id of the response is on the completion, so that a stored answer can still be traced (D65).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {
+      "status": 200,
+      "headers": {"content-type": "text/event-stream", "x-request-id": "req_8f3a2c"},
+      "body_file": "../decoder/final.sse"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "completion": {"finish": "stop", "text": "42", "usage": {"input": 24, "output": 3, "total": 27}, "request_id": "req_8f3a2c"}
+      }
+    }
+  ],
+  "expect_requests": [{"method": "POST", "path": "/v1/chat/completions"}]
+}

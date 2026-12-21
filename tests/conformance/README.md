@@ -11,13 +11,13 @@ on an open decision lists it in `open`.
 | --- | --- | --- |
 | `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 87 cases, run by `tests/conformance_decoder.rs` |
 | `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 47 cases, run by `tests/conformance_encoder.rs` |
-| `transport/` | Authentication, extra headers, status mapping, timeouts, cancellation, base URLs, model listing, compatibility learning | 62 cases, run by `tests/conformance_transport.rs` |
+| `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 74 cases, run by `tests/conformance_transport.rs` |
 | `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
 | `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 31 cases, run by `tests/conformance_encoder.rs` |
-| `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the model listing | 7 cases, run by `tests/conformance_transport.rs` |
+| `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the request ID, the model listing | 8 cases, run by `tests/conformance_transport.rs` |
 | `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
 | `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, admission | 32 cases, run by `tests/conformance_encoder.rs` |
-| `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping, errors inside the stream, the paged model listing | 10 cases, run by `tests/conformance_transport.rs` |
+| `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping and retry hints, errors inside the stream, the request ID, the paged model listing | 12 cases, run by `tests/conformance_transport.rs` |
 
 The directories without a prefix are OpenAI-compatible Chat Completions; `responses/` holds the
 same three kinds of case for the OpenAI Responses API, and `anthropic/` for the Anthropic Messages
@@ -79,6 +79,7 @@ A completion:
 | `cut_calls` | Calls a `length` finish cut off, which `calls` never holds (D47): `[{"index": n, "id": ..., "name": ..., "arguments": ...}]` in index order, `id` and `name` present only when they arrived, `arguments` only when not empty. Default `[]`. |
 | `parts` | The answer in wire order (D51): `{"text": ...}`, `{"reasoning": {...}}`, and `{"tool_call": {...}}`, as in the request notation, each text block its own part. Chat Completions leaves it empty. Default `[]`. |
 | `usage` | `{"input": n, "output": n}` plus `total` and `reasoning` when the server reported them. Default `null`. |
+| `request_id` | The provider's ID of the response, from its headers; transport cases only. Present only when one arrived. |
 
 Fields are compared exactly after defaults are filled in. This notation is the serde form of
 svir's `Completion`, and error kinds are the serde form of `ErrorKind`; `tests/serde_contract.rs`
@@ -246,9 +247,11 @@ A call is `{"request", "list_models", "client", "expect"}`:
   or an error, `{"read_events": n}` reads n events, `{"read_for_ms": n}` reads for at most n
   milliseconds, and `"cancel"` drops the stream.
 - `expect` is a decoder outcome, with these additions:
-  - errors carry `retryable`, `retry_after_ms` (`null` when there is no delay), and `status`:
+  - errors carry `retryable`, `retry_after_ms` (`null` when there is no delay), `status`:
     the HTTP status of a response that was not a success, `null` for a failure that is not a
-    status, such as a timeout or an error inside a stream that began with `200`;
+    status, such as a timeout or an error inside a stream that began with `200`, and
+    `request_id`: the provider's ID of the response, from `request-id` or `x-request-id`, `null`
+    when none arrived or it is not usable;
   - `{"cancelled": true, "partial": ...}` after `"cancel"`;
   - `{"models": [{"id": ..., "name": ...}]}` for a listing (`name` is `null` when absent);
   - `within_ms`: the outcome arrives within this many milliseconds of the call starting.

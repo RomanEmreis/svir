@@ -8,7 +8,7 @@ delay (D12). svir classifies; retrying is the caller's decision, or the opt-in `
 
 | Kind | Retryable | Raised for |
 | --- | --- | --- |
-| `Transport` | yes | Connection failure; HTTP 500, 502, 503, 529 |
+| `Transport` | yes | Connection failure; HTTP 409, 500, 502, 503, 529 |
 | `Timeout` | yes | Client timeout; HTTP 408, 504 |
 | `RateLimited` | yes | HTTP 429 |
 | `TruncatedStream` | yes | Stream ended before a finish reason and `[DONE]` |
@@ -26,12 +26,14 @@ The kinds and what they mean are a public contract, serde form included (D22).
 
 ## What an error carries
 
-`Retry-After` is honored, in seconds or as an HTTP date counted from the response's `Date`
-(D62), and capped at 30 seconds. Error values never contain credentials, request URLs, or
-headers. The server's own message is available through `error.server_message()`, cut to 4 KiB,
-and kept out of `Debug` and `Display` (D19).
+`retry-after-ms` is honored, and else `Retry-After`, in seconds or as an HTTP date counted from
+the response's `Date` (D62, D64), capped at 30 seconds. A server's `x-should-retry` decides
+`is_retryable()` over the kind's verdict, and leaves the kind as it is (D64). Error values never
+contain credentials, request URLs, or headers. The server's own message is available through
+`error.server_message()`, cut to 4 KiB, and kept out of `Debug` and `Display` (D19).
 
 Everything else a caller or a layer needs is on the error: `kind()`, `is_retryable()`,
 `is_unsent()` for a request that never reached the server, `retry_after()`, `status()` for a
-response that was not a success (D33), `detail()`, `part()` for an attachment, its message and
-part in the request (D63), and the chained `source()`.
+response that was not a success (D33), `request_id()`, the provider's ID of the response, shown
+in `Display` and `Debug` (D65), `detail()`, `part()` for an attachment, its message and part in
+the request (D63), and the chained `source()`.

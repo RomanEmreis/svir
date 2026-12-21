@@ -60,6 +60,8 @@ type Inspector = Box<dyn FnMut(&Result<Event, Error>) + Send>;
 pub struct RawStream<B: Backend = Hyper> {
     body: Option<B::Body>,
     idle: Option<Idle>,
+    /// The provider's ID of the response.
+    request_id: Option<Box<str>>,
 }
 
 /// The idle timeout of a stream: how long silence may last, and the timer counting it.
@@ -69,10 +71,11 @@ struct Idle {
 }
 
 impl<B: Backend> RawStream<B> {
-    pub(crate) fn new(body: B::Body, idle: Option<Duration>) -> Self {
+    pub(crate) fn new(body: B::Body, idle: Option<Duration>, request_id: Option<Box<str>>) -> Self {
         let mut stream = Self {
             body: Some(body),
             idle: None,
+            request_id,
         };
         if let Some(limit) = idle {
             stream.tighten_idle(limit);
@@ -86,6 +89,13 @@ impl<B: Backend> RawStream<B> {
     /// broken connection with [`ErrorKind::Transport`].
     pub async fn next(&mut self) -> Option<Result<Bytes, Error>> {
         poll_fn(|cx| Pin::new(&mut *self).poll_next(cx)).await
+    }
+
+    /// Returns the provider's ID of the response, from its `request-id` or `x-request-id`
+    /// header, if it sent one: for a proxy to log or pass on. See
+    /// [`Error::request_id`](crate::Error::request_id).
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
     }
 
     /// Lowers the idle timeout to `limit`, unless it is already lower.
@@ -160,6 +170,8 @@ impl<B: Backend> fmt::Debug for RawStream<B> {
 /// whatever its layers.
 pub struct EventStream<B: Backend = Hyper> {
     bytes: Option<RawStream<B>>,
+    /// The provider's ID of the response, kept after the bytes are dropped.
+    request_id: Option<Box<str>>,
     decoder: Option<Decoding>,
     queue: VecDeque<Result<Event, Error>>,
     /// Fires if nothing of the answer has arrived by then.
@@ -172,6 +184,7 @@ pub struct EventStream<B: Backend = Hyper> {
 impl<B: Backend> EventStream<B> {
     pub(crate) fn new(bytes: RawStream<B>, decoder: Decoding) -> Self {
         Self {
+            request_id: bytes.request_id.clone(),
             bytes: Some(bytes),
             decoder: Some(decoder),
             queue: VecDeque::new(),
@@ -179,6 +192,23 @@ impl<B: Backend> EventStream<B> {
             complete: None,
             inspectors: Vec::new(),
         }
+    }
+
+    /// Returns the provider's ID of the response, from its `request-id` or `x-request-id`
+    /// header, if it sent one: known before the first event, for a caller that logs as the
+    /// answer streams. The completion and any error the stream ends with carry it too.
+    ///
+    /// ```no_run
+    /// use svir::prelude::*;
+    ///
+    /// # async fn run(client: Client, request: Request) -> Result<(), svir::Error> {
+    /// let stream = client.stream(&request).await?;
+    /// println!("answering as {}", stream.request_id().unwrap_or("-"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
     }
 
     /// Returns the next event, or `None` when the stream is over: after
@@ -211,7 +241,7 @@ impl<B: Backend> EventStream<B> {
             }
         }
 
-        Err(truncated())
+        Err(truncated().or_request_id(self.request_id.as_deref()))
     }
 
     /// Fails the stream with [`ErrorKind::Timeout`] if nothing of the answer (text, reasoning, or
@@ -298,6 +328,18 @@ impl<B: Backend> EventStream<B> {
 
     /// Hands out one item, closing the stream if it is the last.
     fn deliver(&mut self, item: Result<Event, Error>) -> Poll<Option<Result<Event, Error>>> {
+        // The answer, and the failure that ends it, name the response they came with.
+        let item = match item {
+            Ok(Event::Completed(mut done)) => {
+                if done.request_id.is_none() {
+                    done.request_id = self.request_id.as_deref().map(String::from);
+                }
+                Ok(Event::Completed(done))
+            }
+            Err(error) => Err(error.or_request_id(self.request_id.as_deref())),
+            item => item,
+        };
+
         if item.is_ok() {
             // Anything of the answer counts as its first token.
             self.first_token = None;

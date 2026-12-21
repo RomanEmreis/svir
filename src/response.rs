@@ -285,6 +285,11 @@ pub struct Completion {
     /// When visible tokens arrived, when there were any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<Timing>,
+    /// The provider's ID of the response, from its `request-id` or `x-request-id` header, when
+    /// it sent one: kept with the answer, so that a stored conversation can still be traced.
+    /// Set by the client; a decoder alone has no headers to read it from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl Completion {
@@ -300,6 +305,7 @@ impl Completion {
             parts: Vec::new(),
             usage: None,
             timing: None,
+            request_id: None,
         }
     }
 
