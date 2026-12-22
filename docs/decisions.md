@@ -1086,8 +1086,9 @@ answer what the server said.
 ### D65. The provider's request ID is kept
 
 Every answer from the hosted APIs carries an ID that the provider's support asks for when
-something went wrong: `request-id` from the Messages API, `x-request-id` from the OpenAI APIs and
-vLLM. svir keeps it where the caller has the answer or the failure in hand.
+something went wrong: `request-id` from the Messages API, `x-request-id` from the OpenAI APIs,
+and from vLLM when it is started to send one. svir keeps it where the caller has the answer or
+the failure in hand.
 
 - `Error::request_id()`, set on every error after a response arrived: a status that is not a
   success, and a failure inside a stream that began with `200`, a stream cut short or timed out

@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 * **Jitter in `Retry`**: a backoff of the layer's own is shortened by a
   random share of up to a quarter, so that clients turned away together do
   not come back together. A wait the server asked for is kept as it is.
-  `Retry::jitter(false)` turns it off (D64).
+  `Retry::jitter(false)` turns it off (D64). `Retry` is `Copy`, as `Timeout`
+  is.
 * **The provider's request ID**: `Error::request_id()`, on every error after
   a response arrived, inside the stream too; `Completion::request_id`, absent
   from the serde form when unset; and `EventStream::request_id()` and
