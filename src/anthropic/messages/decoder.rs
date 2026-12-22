@@ -11,7 +11,7 @@ use super::wire::{
 use crate::{
     Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Part, Reasoning,
     ReasoningSource, Think, Timing, ToolCall, ToolCallDelta, Usage,
-    decode::{PartialCall, over_call_limit, settle},
+    decode::{PartialCall, over_call_limit, settle, stops_early},
     overflow::{error_event, server_error},
     sse::{self, Framer},
     think::ThinkSplitter,
@@ -76,7 +76,10 @@ pub struct Decoder {
     calls: Vec<PartialCall>,
     parts: Vec<Part>,
     finish: Option<FinishReason>,
+    /// The input past the cache; what the cache read and wrote is counted apart.
     input: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
     output: Option<u64>,
     thinking_tokens: Option<u64>,
 }
@@ -151,6 +154,8 @@ impl Decoder {
             parts: Vec::new(),
             finish: None,
             input: None,
+            cache_read: None,
+            cache_write: None,
             output: None,
             thinking_tokens: None,
         }
@@ -519,27 +524,34 @@ impl Decoder {
         Ok(())
     }
 
-    /// Reads counts the API reports as running totals: the input with what the cache read and
-    /// wrote, the output, and the thinking in it.
+    /// Reads counts the API reports as running totals: a count replaces the one before it, and
+    /// one left out stays as it was.
     fn usage(&mut self, usage: &Value) {
         let count = |key: &str| usage.get(key).and_then(Value::as_u64);
-
-        if let Some(input) = count(INPUT_TOKENS) {
-            let cached = ["cache_creation_input_tokens", "cache_read_input_tokens"]
-                .into_iter()
-                .filter_map(count)
-                .sum::<u64>();
-            self.input = Some(input + cached);
-        }
-        if let Some(output) = count(OUTPUT_TOKENS) {
-            self.output = Some(output);
-        }
-        if let Some(thinking) = usage
+        let thinking = usage
             .pointer("/output_tokens_details/thinking_tokens")
-            .and_then(Value::as_u64)
-        {
-            self.thinking_tokens = Some(thinking);
-        }
+            .and_then(Value::as_u64);
+
+        self.input = count(INPUT_TOKENS).or(self.input);
+        self.cache_read = count("cache_read_input_tokens").or(self.cache_read);
+        self.cache_write = count("cache_creation_input_tokens").or(self.cache_write);
+        self.output = count(OUTPUT_TOKENS).or(self.output);
+        self.thinking_tokens = thinking.or(self.thinking_tokens);
+    }
+
+    /// The usage of the whole answer. The API counts the input past the cache; svir's input is
+    /// the whole prompt (P19).
+    fn total_usage(&self) -> Option<Usage> {
+        let input = self
+            .input?
+            .saturating_add(self.cache_read.unwrap_or(0))
+            .saturating_add(self.cache_write.unwrap_or(0));
+
+        let mut usage = Usage::new(input, self.output?);
+        usage.reasoning = self.thinking_tokens;
+        usage.cache_read = self.cache_read;
+        usage.cache_write = self.cache_write;
+        Some(usage)
     }
 
     /// A piece of a text block's text, split for `<think>` tags.
@@ -620,18 +632,18 @@ impl Decoder {
             Error::new(ErrorKind::TruncatedStream).with_detail("message_stop before a stop reason")
         })?;
 
-        // The output limit may stop the answer inside a block, which never stops then.
+        // An answer that stops early may stop inside a block, which never stops then.
         if let Some(block) = self.block.take() {
-            if finish != FinishReason::Length {
+            if !stops_early(finish) {
                 return Err(protocol("a block was still open at message_stop"));
             }
             self.close(block, events);
         }
 
-        let refused = finish == FinishReason::Refusal;
-        let (finish, calls, cut_calls) = settle(finish, refused, std::mem::take(&mut self.calls))?;
+        // A refusal here stops an answer that may have calls in it, rather than being one (D42).
+        let (finish, calls, cut_calls) = settle(finish, false, std::mem::take(&mut self.calls))?;
         if !cut_calls.is_empty() {
-            // Calls the output limit cut off are not part of the answer that goes back (D47).
+            // Calls that are not to run are not part of the answer that goes back (D47).
             self.parts.retain(|part| !matches!(part, Part::ToolCall(_)));
         }
 
@@ -641,11 +653,7 @@ impl Decoder {
         done.calls = calls;
         done.cut_calls = cut_calls;
         done.parts = std::mem::take(&mut self.parts);
-        done.usage = self.input.zip(self.output).map(|(input, output)| {
-            let mut usage = Usage::new(input, output);
-            usage.reasoning = self.thinking_tokens;
-            usage
-        });
+        done.usage = self.total_usage();
         done.timing = self
             .first_token
             .zip(self.last_token)
@@ -672,6 +680,7 @@ fn stop_reason(reason: &Value) -> Result<FinishReason, Error> {
         Some("max_tokens" | "model_context_window_exceeded") => Ok(FinishReason::Length),
         Some("tool_use") => Ok(FinishReason::ToolCalls),
         Some("refusal") => Ok(FinishReason::Refusal),
+        Some("schema_enforcement_failed") => Ok(FinishReason::SchemaMismatch),
         Some(_) => Err(unsupported("a stop reason outside the protocol")),
         None => Err(protocol("a stop reason is not a string")),
     }

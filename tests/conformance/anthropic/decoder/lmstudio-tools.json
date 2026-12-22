@@ -39,7 +39,8 @@
         ],
         "usage": {
           "input": 323,
-          "output": 45
+          "output": 45,
+          "cache_read": 0
         }
       }
     },

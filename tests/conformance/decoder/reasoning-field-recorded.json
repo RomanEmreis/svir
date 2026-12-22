@@ -12,7 +12,7 @@
             "text": "We need to respond to user: \"Count from one to five.\" Simple. Need final answer likely \"1 2 3 4 5\" or \"One two three four five\". Ensure no extra.\n"
           }
         ],
-        "usage": {"input": 58, "output": 57, "total": 115}
+        "usage": {"input": 58, "output": 57, "total": 115, "cache_read": 0}
       }
     },
     "lenient": "same"

@@ -13,7 +13,8 @@
         ],
         "usage": {
           "input": 23,
-          "output": 62
+          "output": 62,
+          "cache_read": 0
         }
       }
     },

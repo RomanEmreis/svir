@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.2.4
+
+### Added
+
+* **Strict tools**: `Tool::strict(true)` asks the server to keep the arguments
+  of a call to the tool's schema, on all three wire APIs. The newest Claude
+  models refuse a required tool call; a strict tool and a prompt that asks for
+  the call take its place (D66).
+* **`Tool::of::<T>(name, description)`**, behind `schemars`: a tool with the
+  schema derived from a type, as `Tools::add` derives it, to make strict or to
+  use without a registry (D66).
+* **Cached tokens in `Usage`**: `cache_read` and `cache_write`, the tokens of
+  `input` the server read from its prompt cache and wrote to it, from all
+  three wire APIs. Absent from the serde form when the server reports none
+  (D68).
+* **`FinishReason::SchemaMismatch`**: a Messages answer that never matched the
+  schema of a strict tool or of the response format, which the newest Claude
+  models end with `schema_enforcement_failed`. The text and the usage are
+  kept, the calls are in `cut_calls`, and `parse` fails (D67).
+
+### Changed
+
+* **The Responses API is told that a tool is not strict**, with
+  `strict: false`. Left out, the API made the schema strict where it could,
+  its optional properties required. `Tool::strict(true)` asks for that (D66).
+* **An answer that ends with `schema_enforcement_failed`** completes with
+  `FinishReason::SchemaMismatch`; it failed with `Unsupported` (D67).
+* **A Messages refusal after a tool call, or inside one**, completes with
+  `FinishReason::Refusal`, its calls in `cut_calls`; it failed with `Protocol`
+  (D42).
+* **rustls 0.23.48** at the least, with a TLS feature: `tls-aws-lc` prefers a
+  post-quantum key exchange from there on. rustls deprecates its ring provider
+  for having none; `tls-ring` stays (D34).
+
 ## 0.2.3
 
 ### Added

@@ -81,7 +81,7 @@ Enforced the same way in both modes (P8):
 | End of stream, or `[DONE]`, before a finish reason; end of stream before `[DONE]` | `TruncatedStream` |
 | Tool calls with duplicate or changing IDs, missing IDs or names, or non-contiguous indices | `Protocol` |
 | `tool_calls` finish without calls, or calls with a `content_filter` finish | `Protocol` |
-| Content and a refusal in one answer, or a refusal with tool calls (D42) | `Protocol` |
+| Content and a refusal in one answer, or a refusal with tool calls (D42; the Messages API differs, below) | `Protocol` |
 | A finish reason other than `stop`, `tool_calls`, `length`, and `content_filter` (D35) | `Unsupported` |
 | Content after the finish reason (D35) | `Unsupported` |
 | An annotation from an asynchronous content filter with a finish reason other than `content_filter` (D35) | `Unsupported` |
@@ -110,7 +110,9 @@ so are fields added to known objects; a block type or a delta type it does not k
 `Unsupported` in strict mode and skipped in lenient mode (D55). What makes the answer ambiguous
 fails in both: a delta for a block that is not open or of the wrong type for it, a block index
 out of order. Stop reasons map to the same finishes, `refusal` to `Refusal` with the text before
-it kept, and the completion holds each thinking block with its signature, and every block in
+it kept, and `schema_enforcement_failed` to `SchemaMismatch` (D67). An answer that ends with
+either, or at the output limit, may stop inside a block, and its calls are cut calls (D47). The
+completion holds each thinking block with its signature, and every block in
 `parts` (D51, D54).
 
 ## Responses

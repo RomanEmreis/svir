@@ -232,6 +232,7 @@ impl Encoder {
                         name: &tool.name,
                         description: &tool.description,
                         parameters: &tool.input_schema,
+                        strict: tool.strict,
                     },
                 })
                 .collect(),
@@ -548,6 +549,8 @@ struct WireFunction<'a> {
     name: &'a str,
     description: &'a str,
     parameters: &'a Value,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    strict: bool,
 }
 
 #[derive(Serialize)]

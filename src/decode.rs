@@ -124,16 +124,16 @@ pub(crate) struct PartialCall {
 }
 
 /// The calls of an answer that finished for `finish`, in order, checked: the finish they make,
-/// the calls to run, and the calls the output limit cut off. `refused` says the answer is a
-/// refusal, which calls may not join (D42).
+/// the calls to run, and the calls that are not to run, since the answer stopped short of them.
+/// `refused` says the answer is a refusal that calls may not join (D42).
 pub(crate) fn settle(
     finish: FinishReason,
     refused: bool,
     partial: Vec<PartialCall>,
 ) -> Result<(FinishReason, Vec<ToolCall>, Vec<ToolCallDelta>), Error> {
-    // The output limit may have cut any call short, even before its ID or name arrived: none
-    // is executable, and each is kept as far as it arrived (D47).
-    let cut = finish == FinishReason::Length;
+    // An early stop may have cut any call short, even before its ID or name arrived: none is
+    // executable, and each is kept as far as it arrived (D47).
+    let cut = !refused && stops_early(finish);
     let mut ids = HashSet::new();
     let mut calls = Vec::with_capacity(partial.len());
     let mut cut_calls = Vec::new();
@@ -165,11 +165,19 @@ pub(crate) fn settle(
         FinishReason::Stop if !calls.is_empty() => FinishReason::ToolCalls,
         finish => finish,
     };
-    if finish != FinishReason::Length && (finish == FinishReason::ToolCalls) == calls.is_empty() {
+    if !cut && (finish == FinishReason::ToolCalls) == calls.is_empty() {
         return Err(protocol("the finish reason does not match the tool calls"));
     }
 
     Ok((finish, calls, cut_calls))
+}
+
+/// Whether an answer that finished for `finish` may have stopped inside a call.
+pub(crate) fn stops_early(finish: FinishReason) -> bool {
+    matches!(
+        finish,
+        FinishReason::Length | FinishReason::Refusal | FinishReason::SchemaMismatch
+    )
 }
 
 /// An answer with more tool calls than the limit allows.

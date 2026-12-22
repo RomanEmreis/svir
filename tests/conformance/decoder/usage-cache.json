@@ -1,0 +1,30 @@
+{
+  "description": "Tokens read from the cache and written to it are shares of the prompt (D68).",
+  "chunks": [
+    "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: {\"id\":\"c\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":3000,\"completion_tokens\":12,\"total_tokens\":3012,\"prompt_tokens_details\":{\"cached_tokens\":2048,\"cache_write_tokens\":512}}}\n\n",
+    "data: [DONE]\n\n"
+  ],
+  "strides": [
+    1,
+    3,
+    8192
+  ],
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "x",
+        "usage": {
+          "input": 3000,
+          "output": 12,
+          "total": 3012,
+          "cache_read": 2048,
+          "cache_write": 512
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

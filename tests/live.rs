@@ -153,7 +153,8 @@ fn open_locker() -> Tool {
     Tool::new("open_locker", "Open a locker and say what is in it.").schema(json!({
         "type": "object",
         "properties": {"number": {"type": "integer"}},
-        "required": ["number"]
+        "required": ["number"],
+        "additionalProperties": false
     }))
 }
 
@@ -212,6 +213,18 @@ async fn a_tool_required_by_name_is_called_or_refused() {
             assert_eq!(error.status(), Some(400));
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "needs a model server"]
+async fn a_strict_tool_is_called_with_arguments_that_fit() {
+    let request = request()
+        .tool(open_locker().strict(true))
+        .user("Open locker 7.");
+    let answer = client().complete(request).await.unwrap();
+
+    assert_eq!(answer.finish, FinishReason::ToolCalls);
+    assert_eq!(answer.calls[0].parse::<Locker>().unwrap().number, 7);
 }
 
 #[tokio::test]

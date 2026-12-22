@@ -9,14 +9,14 @@ on an open decision lists it in `open`.
 
 | Directory | Covers | Status |
 | --- | --- | --- |
-| `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 87 cases, run by `tests/conformance_decoder.rs` |
-| `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 47 cases, run by `tests/conformance_encoder.rs` |
+| `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 88 cases, run by `tests/conformance_decoder.rs` |
+| `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 48 cases, run by `tests/conformance_encoder.rs` |
 | `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 76 cases, run by `tests/conformance_transport.rs` |
-| `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
-| `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 31 cases, run by `tests/conformance_encoder.rs` |
+| `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 39 cases, run by `tests/conformance_decoder.rs` |
+| `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 32 cases, run by `tests/conformance_encoder.rs` |
 | `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the request ID, the model listing | 8 cases, run by `tests/conformance_transport.rs` |
-| `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 38 cases, run by `tests/conformance_decoder.rs` |
-| `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, admission | 32 cases, run by `tests/conformance_encoder.rs` |
+| `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 43 cases, run by `tests/conformance_decoder.rs` |
+| `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, admission | 33 cases, run by `tests/conformance_encoder.rs` |
 | `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping and retry hints, errors inside the stream, the request ID, the paged model listing | 13 cases, run by `tests/conformance_transport.rs` |
 
 The directories without a prefix are OpenAI-compatible Chat Completions; `responses/` holds the
@@ -72,13 +72,13 @@ A completion:
 
 | Field | Meaning |
 | --- | --- |
-| `finish` | `stop`, `tool_calls`, `length`, `content_filter`, or `refusal`. Required. |
+| `finish` | `stop`, `tool_calls`, `length`, `content_filter`, `refusal`, or `schema_mismatch`. Required. |
 | `text` | The answer. Default `""`. |
 | `reasoning` | `[{"source": ..., "text": ..., "signature": ..., "id": ...}]`. For Chat Completions, one entry per carrier in order of first appearance, text concatenated; `source` is `reasoning_content`, `reasoning`, or `think`. For Messages, one entry per thinking block, `source` `thinking` or `redacted_thinking`, with the block's `signature` (a redacted block's data, and no text), and one entry for `think` text joined. For Responses, one entry per reasoning item, `source` `encrypted`, its summary parts or text parts joined by a blank line, its encrypted content as `signature`, and its `id`, and one entry for `think` text joined. `signature` and `id` are present only when one arrived. Default `[]`. |
 | `calls` | `[{"id": ..., "name": ..., "arguments": ...}]` in index order; `arguments` is the raw string. Default `[]`. |
-| `cut_calls` | Calls a `length` finish cut off, which `calls` never holds (D47): `[{"index": n, "id": ..., "name": ..., "arguments": ...}]` in index order, `id` and `name` present only when they arrived, `arguments` only when not empty. Default `[]`. |
+| `cut_calls` | Calls of an answer that stopped short, at a `length` finish or, for Messages, at a `refusal` or `schema_mismatch` one, which `calls` never holds (D47): `[{"index": n, "id": ..., "name": ..., "arguments": ...}]` in index order, `id` and `name` present only when they arrived, `arguments` only when not empty. Default `[]`. |
 | `parts` | The answer in wire order (D51): `{"text": ...}`, `{"reasoning": {...}}`, and `{"tool_call": {...}}`, as in the request notation, each text block its own part. Chat Completions leaves it empty. Default `[]`. |
-| `usage` | `{"input": n, "output": n}` plus `total` and `reasoning` when the server reported them. Default `null`. |
+| `usage` | `{"input": n, "output": n}` plus `total`, `reasoning`, `cache_read`, and `cache_write` when the server reported them. Default `null`. |
 | `request_id` | The provider's ID of the response, from its headers; transport cases only. Present only when one arrived. |
 
 Fields are compared exactly after defaults are filled in. This notation is the serde form of
@@ -153,7 +153,7 @@ svir's API:
   "temperature": 0.5,
   "reasoning_effort": "low",
   "include_usage": true,
-  "tools": [{"name": "lookup", "description": "...", "input_schema": {"type": "object"}}],
+  "tools": [{"name": "lookup", "description": "...", "input_schema": {"type": "object"}, "strict": true}],
   "tool_choice": {"tool": "lookup"},
   "response_format": {"schema": {"name": "weather", "schema": {"type": "object"}, "strict": true}},
   "messages": [{"role": "user", "parts": [{"text": "hi"}]}]
@@ -163,6 +163,7 @@ svir's API:
 Everything but `model` and `messages` is optional and present only when the request sets it.
 `reasoning_effort` is a level by its Chat Completions name: `none`, `minimal`, `low`, `medium`,
 `high`, `xhigh`, or `max`.
+A tool's `strict` is present only when true.
 `tool_choice` is `auto`, `none`, `required`, or `{"tool": name}`. `response_format` is `text`,
 `json`, or `{"schema": {"name": ..., "schema": ..., "strict": true}}`, where `strict` is present
 only when true. Both are the serde form of svir's `ToolChoice` and `ResponseFormat`;

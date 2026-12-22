@@ -12,7 +12,8 @@ Neither runs a loop: feeding the results back is the caller's code (D6).
   handler's arguments (feature `schemars`), with `properties` on an object root even for a type
   with no fields, which LM Studio requires (see
   [wire-protocol.md](../wire-protocol.md#24-tools)). `.add_tool(tool, handler)` takes a `Tool`
-  with its own schema.
+  with its own schema, or one from `Tool::of::<T>(name, description)`, derived the same way, for
+  a tool that needs more said, such as `strict` (D66).
 - The handler's arguments are deserialized with serde, which is the validation: arguments that do
   not fit never reach it.
 - A failure becomes a tool result for the model, `ToolResult::error(..)`, flagged so that each

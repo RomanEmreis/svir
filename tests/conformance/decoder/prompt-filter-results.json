@@ -6,7 +6,7 @@
       "completion": {
         "finish": "stop",
         "text": "Hi! How can I help?",
-        "usage": {"input": 7, "output": 30, "total": 37, "reasoning": 14}
+        "usage": {"input": 7, "output": 30, "total": 37, "reasoning": 14, "cache_read": 0, "cache_write": 0}
       }
     },
     "lenient": "same"
