@@ -410,7 +410,8 @@ very end (`done<thi`) is text.
 | other | Not expected from this API |
 
 OpenAI sends `x-should-retry: true` or `false` on some responses, to override what the status
-suggests, and names every response with `x-request-id`, as vLLM does.
+suggests, and names every response with `x-request-id`. vLLM sends `x-request-id` only when
+started with `--enable-request-id-headers`, which is off by default.
 
 Not every server reports an `error` object:
 
