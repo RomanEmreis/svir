@@ -551,6 +551,7 @@ impl Decoder {
         usage.reasoning = self.thinking_tokens;
         usage.cache_read = self.cache_read;
         usage.cache_write = self.cache_write;
+
         Some(usage)
     }
 

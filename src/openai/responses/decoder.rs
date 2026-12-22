@@ -825,6 +825,7 @@ fn usage(usage: &Value) -> Option<Usage> {
     counted.reasoning = count("/output_tokens_details/reasoning_tokens");
     counted.cache_read = count("/input_tokens_details/cached_tokens");
     counted.cache_write = count("/input_tokens_details/cache_write_tokens");
+
     Some(counted)
 }
 
