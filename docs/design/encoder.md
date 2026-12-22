@@ -45,7 +45,8 @@ harmless. Escapes match `serde_json` exactly.
   empty-string content for a model message with tool calls and no text (D24).
 - A part its role cannot carry, such as an image in a model message, is `Unsupported`, and an
   image without a media type is `Attachment`: nothing is dropped silently.
-- Tools are `{"type": "function", "function": {"name", "description", "parameters"}}`.
+- Tools are `{"type": "function", "function": {"name", "description", "parameters", "strict"}}`,
+  with `strict` only when it is on (D66).
 - A tool choice is `"none"`, `"required"`, or `{"type": "function", "function": {"name"}}`, and
   a response format `{"type": "json_object"}` or
   `{"type": "json_schema", "json_schema": {"name", "schema", "strict"}}`, with `strict` only
@@ -71,7 +72,8 @@ message is one item whose content holds its parts in order; each part of a model
 item of its own, its reasoning items going back with their ID and encrypted content (D59); a tool
 result is a `function_call_output`, with `error: ` before a failed one. An effort level is
 `reasoning.effort` alone, with no summary asked for (D60); a schema goes in `text.format`, and
-tools are flat function tools without `strict`.
+tools are flat function tools that always say whether they are `strict`, since the API would
+decide it otherwise (D66).
 
 ## Admission
 

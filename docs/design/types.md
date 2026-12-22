@@ -16,7 +16,8 @@ fields for reading. The doc comments in `src/` are the reference; this is the su
   strictly. Both are what the answer must meet, and are never dropped (D40).
 - **Effort** is the requested reasoning effort, `Off`, `Minimal`, `Low`, `Medium`, `High`,
   `XHigh`, or `Max` (D46); each adapter maps it to its API (D13).
-- A **tool descriptor** is a name, a description, and a JSON Schema for the input.
+- A **tool descriptor** is a name, a description, a JSON Schema for the input, and whether the
+  server must keep to it strictly (D66).
 
 ## Messages and parts
 
@@ -32,12 +33,14 @@ fields for reading. The doc comments in `src/` are the reference; this is the su
 
 ## The answer
 
-- **Usage** is input and output tokens, and total and reasoning tokens when the server reports
-  them. svir reports only what the server said; estimates are the caller's.
+- **Usage** is input and output tokens, and, when the server reports them, the total, reasoning
+  tokens, and the input read from and written to its prompt cache (D68). svir reports only what
+  the server said; estimates are the caller's.
 - **Timing** is when the first and last visible tokens arrived, from the start of the response;
   `Completion::tokens_per_second` applies the rule of P7.
-- **Finish reason** is `stop`, `tool_calls`, `length`, `content_filter` (D35), or `refusal`,
-  when the model refused and the text is its refusal (D42). Any other is an error in both modes.
+- **Finish reason** is `stop`, `tool_calls`, `length`, `content_filter` (D35), `refusal`, when
+  the model refused and the text is its refusal (D42), or `schema_mismatch`, when the answer never
+  matched the schema asked for (D67). Any other is an error in both modes.
 - **Reasoning** carries its source (`reasoning_content`, `reasoning`, `think`, `thinking`,
   `redacted_thinking`, or `encrypted`) and, from the Messages and Responses APIs, a `signature`:
   what the server needs back with it, unchanged (D54, D59). A redacted block has no text, and its

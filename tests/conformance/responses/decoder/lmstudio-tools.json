@@ -43,7 +43,8 @@
           "input": 302,
           "output": 12,
           "total": 314,
-          "reasoning": 11
+          "reasoning": 11,
+          "cache_read": 0
         }
       }
     },

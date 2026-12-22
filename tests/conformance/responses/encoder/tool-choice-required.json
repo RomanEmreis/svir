@@ -35,7 +35,8 @@
           "description": "Look a city up.",
           "parameters": {
             "type": "object"
-          }
+          },
+          "strict": false
         }
       ],
       "tool_choice": "required",

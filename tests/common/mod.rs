@@ -104,7 +104,10 @@ pub fn request(
             tool["name"].as_str().unwrap(),
             tool["description"].as_str().unwrap(),
         );
-        request = request.tool(Tool::new(name, description).schema(tool["input_schema"].clone()));
+        let tool = Tool::new(name, description)
+            .schema(tool["input_schema"].clone())
+            .strict(tool["strict"].as_bool() == Some(true));
+        request = request.tool(tool);
     }
     // The notation is the serde form of these; `tests/serde_contract.rs` pins it.
     if let Some(choice) = notation.get("tool_choice") {

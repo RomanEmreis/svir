@@ -6,7 +6,7 @@
       "completion": {
         "finish": "content_filter",
         "text": "svirblocked svirblocked svirblocked svirblocked svirblocked svirblocked svirblocked svirblocked svirblocked svirblocked",
-        "usage": {"input": 30, "output": 101, "total": 131, "reasoning": 62}
+        "usage": {"input": 30, "output": 101, "total": 131, "reasoning": 62, "cache_read": 0, "cache_write": 0}
       }
     },
     "lenient": "same"

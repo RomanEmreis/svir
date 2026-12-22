@@ -165,6 +165,14 @@ pub enum FinishReason {
     /// The model refused to answer, and the text is its refusal, for the caller to show. It
     /// does not have the format the request asked for.
     Refusal,
+    /// The answer never matched the schema the request holds it to, of a
+    /// [`strict`](crate::Tool::strict) tool or of its format, and the server gave up. The newest
+    /// Claude models end an answer this way.
+    ///
+    /// What arrived is not the answer: the text may be JSON cut short, and the calls are in
+    /// [`Completion::cut_calls`], never to run. Leave it out of the conversation. The same
+    /// request can succeed when sent again.
+    SchemaMismatch,
 }
 
 /// Token counts, as the server reported them.
@@ -181,10 +189,16 @@ pub struct Usage {
     /// Tokens of reasoning within `output`, when the server reports them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<u64>,
+    /// Tokens within `input` that the server read from its prompt cache, when it reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<u64>,
+    /// Tokens within `input` that the server wrote to its prompt cache, when it reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<u64>,
 }
 
 impl Usage {
-    /// Creates usage of `input` and `output` tokens, with no total and no reasoning count.
+    /// Creates usage of `input` and `output` tokens, with none of the optional counts.
     ///
     /// ```
     /// use svir::Usage;
@@ -198,6 +212,8 @@ impl Usage {
             output,
             total: None,
             reasoning: None,
+            cache_read: None,
+            cache_write: None,
         }
     }
 }
@@ -265,13 +281,14 @@ pub struct Completion {
     /// per thinking block from the Messages API, one per reasoning item from the Responses API.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning: Vec<Reasoning>,
-    /// Tool calls, complete and in order. Empty when the output limit cut the answer off: its
-    /// calls are in [`cut_calls`](Self::cut_calls).
+    /// Tool calls, complete and in order. Empty when the answer stopped short: its calls are in
+    /// [`cut_calls`](Self::cut_calls).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<ToolCall>,
-    /// The calls of an answer the output limit cut off, a [`FinishReason::Length`], in order:
-    /// each as far as it arrived, its ID and name only if they did. For display and records,
-    /// never to run; the next request leaves them out.
+    /// The calls of an answer that stopped short, in order: at the output limit, a
+    /// [`FinishReason::Length`], or on the Messages API at a [`FinishReason::Refusal`] or a
+    /// [`FinishReason::SchemaMismatch`]. Each is kept as far as it arrived, its ID and name only
+    /// if they did. For display and records, never to run; the next request leaves them out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut_calls: Vec<ToolCallDelta>,
     /// The text, reasoning, and tool calls in the order they arrived, each text block its own
@@ -437,6 +454,7 @@ mod tests {
             FinishReason::ToolCalls,
             FinishReason::ContentFilter,
             FinishReason::Refusal,
+            FinishReason::SchemaMismatch,
         ] {
             done.finish = finish;
             let error = done.parse::<u32>().unwrap_err();

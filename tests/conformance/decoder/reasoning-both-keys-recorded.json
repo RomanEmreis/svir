@@ -12,7 +12,7 @@
             "text": "The user wants me to count from one to five using words (not numerals). This is straightforward.\n"
           }
         ],
-        "usage": {"input": 49, "output": 35, "total": 84}
+        "usage": {"input": 49, "output": 35, "total": 84, "cache_read": 0}
       }
     },
     "lenient": "same"

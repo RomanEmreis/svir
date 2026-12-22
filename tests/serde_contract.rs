@@ -185,6 +185,39 @@ fn a_request_id_serializes_only_when_there_is_one() {
 }
 
 #[test]
+fn cached_tokens_serialize_only_when_reported() {
+    let mut usage = Usage::new(3000, 12);
+    usage.cache_read = Some(2048);
+    usage.cache_write = Some(0);
+    assert_eq!(
+        serde_json::to_value(usage).unwrap(),
+        json!({"input": 3000, "output": 12, "cache_read": 2048, "cache_write": 0})
+    );
+
+    // Usage stored by 0.2.3 and earlier has neither, and reads as it was.
+    let stored: Usage = serde_json::from_value(json!({"input": 24, "output": 3})).unwrap();
+    assert_eq!(stored, Usage::new(24, 3));
+}
+
+#[test]
+fn a_tool_serializes_strict_only_when_it_is() {
+    let tool = Tool::new("now", "The time.");
+    let mut form = json!({
+        "name": "now",
+        "description": "The time.",
+        "input_schema": {"type": "object", "properties": {}}
+    });
+    assert_eq!(serde_json::to_value(&tool).unwrap(), form);
+
+    // Tools stored by 0.2.3 and earlier say nothing of it, and read as they were.
+    let stored: Tool = serde_json::from_value(form.clone()).unwrap();
+    assert_eq!(stored, tool);
+
+    form["strict"] = json!(true);
+    assert_eq!(serde_json::to_value(tool.strict(true)).unwrap(), form);
+}
+
+#[test]
 fn signed_reasoning_and_parts_serialize_as_documented() {
     let thinking = Reasoning::new(ReasoningSource::Thinking, "plan").signature("sig");
     let redacted = Reasoning::new(ReasoningSource::RedactedThinking, "").signature("enc");

@@ -235,9 +235,7 @@ impl Tools {
         Fut: Future<Output = R> + Send + 'static,
         R: ToolOutput,
     {
-        let schema = crate::tool::schema_of::<A>();
-
-        self.add_tool(Tool::new(name, description).schema(schema), handler)
+        self.add_tool(Tool::of::<A>(name, description), handler)
     }
 }
 

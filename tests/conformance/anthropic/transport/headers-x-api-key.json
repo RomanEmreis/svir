@@ -28,7 +28,9 @@
           ],
           "usage": {
             "input": 25,
-            "output": 12
+            "output": 12,
+            "cache_read": 2,
+            "cache_write": 3
           }
         }
       }

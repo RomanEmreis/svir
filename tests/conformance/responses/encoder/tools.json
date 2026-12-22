@@ -1,5 +1,5 @@
 {
-  "description": "A tool is flat, without strict, so the API's default applies (P20); auto is not sent.",
+  "description": "A tool is flat, and says that it is not strict (D66); auto is not sent.",
   "request": {
     "model": "m",
     "tools": [
@@ -35,7 +35,8 @@
           "description": "Look a city up.",
           "parameters": {
             "type": "object"
-          }
+          },
+          "strict": false
         }
       ],
       "input": [

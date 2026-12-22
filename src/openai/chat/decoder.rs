@@ -292,8 +292,8 @@ impl Decoder {
     }
 
     fn usage(&mut self, usage: &Value) -> Result<(), Error> {
-        let count = |key: &str| usage.get(key).and_then(Value::as_u64);
-        let (Some(input), Some(output)) = (count("prompt_tokens"), count("completion_tokens"))
+        let count = |pointer: &str| usage.pointer(pointer).and_then(Value::as_u64);
+        let (Some(input), Some(output)) = (count("/prompt_tokens"), count("/completion_tokens"))
         else {
             return if self.is_strict() {
                 Err(protocol("usage without prompt_tokens or completion_tokens"))
@@ -307,10 +307,10 @@ impl Decoder {
         }
 
         let mut reported = Usage::new(input, output);
-        reported.total = count("total_tokens");
-        reported.reasoning = usage
-            .pointer("/completion_tokens_details/reasoning_tokens")
-            .and_then(Value::as_u64);
+        reported.total = count("/total_tokens");
+        reported.reasoning = count("/completion_tokens_details/reasoning_tokens");
+        reported.cache_read = count("/prompt_tokens_details/cached_tokens");
+        reported.cache_write = count("/prompt_tokens_details/cache_write_tokens");
         self.usage = Some(reported);
 
         Ok(())

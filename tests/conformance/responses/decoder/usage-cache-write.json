@@ -1,0 +1,32 @@
+{
+  "description": "Tokens written to the cache are a share of the input, as the cached ones are (D68).",
+  "file": "text.sse",
+  "replace": [
+    [
+      "\"cached_tokens\":5",
+      "\"cached_tokens\":5,\"cache_write_tokens\":7"
+    ]
+  ],
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "Rivers meander.",
+        "parts": [
+          {
+            "text": "Rivers meander."
+          }
+        ],
+        "usage": {
+          "input": 20,
+          "output": 8,
+          "total": 28,
+          "reasoning": 0,
+          "cache_read": 5,
+          "cache_write": 7
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

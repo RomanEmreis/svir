@@ -15,7 +15,7 @@
           "finish": "stop",
           "text": "Rivers meander.",
           "parts": [{"text": "Rivers meander."}],
-          "usage": {"input": 20, "output": 8, "total": 28, "reasoning": 0},
+          "usage": {"input": 20, "output": 8, "total": 28, "reasoning": 0, "cache_read": 5},
           "request_id": "req_5d1e"
         }
       }

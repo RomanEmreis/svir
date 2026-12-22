@@ -38,6 +38,9 @@ fn provider() -> rustls::crypto::CryptoProvider {
 }
 
 #[cfg(all(feature = "tls-ring", not(feature = "tls-aws-lc")))]
+// Deprecated for its lack of post-quantum key exchange, not for a replacement: rustls has no
+// other way to its ring provider, the one that needs no C toolchain (D34).
+#[allow(deprecated)]
 fn provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }

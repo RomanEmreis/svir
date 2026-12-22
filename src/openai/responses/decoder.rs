@@ -815,14 +815,17 @@ impl Decoder {
     }
 }
 
-/// The usage the response reports: the input with what the cache served, the output with the
-/// reasoning in it, and their total.
+/// The usage the response reports: the input with what the cache served and stored in it, the
+/// output with the reasoning in it, and their total.
 fn usage(usage: &Value) -> Option<Usage> {
     let count = |pointer: &str| usage.pointer(pointer).and_then(Value::as_u64);
 
     let mut counted = Usage::new(count("/input_tokens")?, count("/output_tokens")?);
     counted.total = count("/total_tokens");
     counted.reasoning = count("/output_tokens_details/reasoning_tokens");
+    counted.cache_read = count("/input_tokens_details/cached_tokens");
+    counted.cache_write = count("/input_tokens_details/cache_write_tokens");
+
     Some(counted)
 }
 

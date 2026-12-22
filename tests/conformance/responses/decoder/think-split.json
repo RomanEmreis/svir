@@ -32,7 +32,8 @@
           "input": 5,
           "output": 4,
           "total": 9,
-          "reasoning": 0
+          "reasoning": 0,
+          "cache_read": 0
         }
       }
     },

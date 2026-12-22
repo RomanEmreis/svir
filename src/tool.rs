@@ -16,6 +16,10 @@ pub struct Tool {
     pub description: String,
     /// JSON Schema of the arguments.
     pub input_schema: Value,
+    /// Whether the server must keep the arguments of a call to the schema exactly. Off by
+    /// default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict: bool,
 }
 
 impl Tool {
@@ -34,7 +38,42 @@ impl Tool {
             name: name.into(),
             description: description.into(),
             input_schema: json!({"type": "object", "properties": {}}),
+            strict: false,
         }
+    }
+
+    /// Creates a tool whose arguments are a `T`, with the schema derived from it and its doc
+    /// comments as descriptions (feature `schemars`). Not strict.
+    ///
+    /// [`Tools::add`](crate::Tools::add) derives the schema the same way. This is for a tool
+    /// that needs more said, such as [`strict`](Self::strict), or that is not in a registry.
+    ///
+    /// ```
+    /// use schemars::JsonSchema;
+    /// use serde::Deserialize;
+    /// use svir::{Tool, Tools};
+    ///
+    /// #[derive(Deserialize, JsonSchema)]
+    /// #[serde(deny_unknown_fields)]
+    /// struct Weather {
+    ///     /// The city, in English.
+    ///     city: String,
+    /// }
+    ///
+    /// let weather = Tool::of::<Weather>("weather", "The weather in a city.").strict(true);
+    /// assert_eq!(weather.input_schema["additionalProperties"], false);
+    ///
+    /// let tools = Tools::new().add_tool(weather, |args: Weather| async move {
+    ///     format!("Sunny in {}", args.city)
+    /// });
+    /// # let _ = tools;
+    /// ```
+    #[cfg(feature = "schemars")]
+    pub fn of<T: schemars::JsonSchema>(
+        name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self::new(name, description).schema(schema_of::<T>())
     }
 
     /// Sets the JSON Schema of the arguments. Some servers refuse an object schema without
@@ -52,6 +91,37 @@ impl Tool {
     /// ```
     pub fn schema(mut self, schema: Value) -> Self {
         self.input_schema = schema;
+        self
+    }
+
+    /// Asks the server to keep the arguments of a call to the schema exactly, or not (the
+    /// default).
+    ///
+    /// The schema is sent as it is, and the hosted APIs refuse one that strict mode does not
+    /// take: every object sets `additionalProperties` to `false`, and OpenAI also wants all of
+    /// its properties required, an optional one as a type that allows `null`.
+    ///
+    /// On the newest Claude models, which refuse [`ToolChoice::Required`] and
+    /// [`ToolChoice::Tool`], a strict tool and a prompt that asks for the call take their place.
+    /// An answer there may still end without a call that fits, as
+    /// [`FinishReason::SchemaMismatch`](crate::FinishReason::SchemaMismatch).
+    ///
+    /// ```
+    /// use serde_json::json;
+    /// use svir::Tool;
+    ///
+    /// let weather = Tool::new("weather", "The weather in a city.")
+    ///     .schema(json!({
+    ///         "type": "object",
+    ///         "properties": {"city": {"type": "string"}},
+    ///         "required": ["city"],
+    ///         "additionalProperties": false
+    ///     }))
+    ///     .strict(true);
+    /// assert!(weather.strict);
+    /// ```
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
         self
     }
 }
@@ -84,6 +154,11 @@ pub(crate) fn schema_of<T: schemars::JsonSchema>() -> Value {
 /// as `none`, `required`, or a function by name; the Messages API as `none`, `any`, or a tool by
 /// name. `Auto` is every server's default and is not sent; neither is `None` in a request that
 /// offers no tools, since there is nothing to forbid.
+///
+/// The newest Claude models refuse a required call, of any tool or of a given one, and the
+/// request fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported). Leave the choice
+/// to the model there, make the tool [`strict`](Tool::strict), and ask for the call in the
+/// prompt.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -192,6 +267,22 @@ mod tests {
             tool.input_schema,
             json!({"type": "object", "properties": {}})
         );
+    }
+
+    #[test]
+    #[cfg(feature = "schemars")]
+    fn a_tool_of_a_type_has_its_schema_and_is_not_strict() {
+        /// A value to look up.
+        #[derive(schemars::JsonSchema)]
+        #[allow(dead_code)]
+        struct Lookup {
+            value: i64,
+        }
+
+        let tool = Tool::of::<Lookup>("lookup", "Look up a value.");
+        assert_eq!(tool.input_schema, schema_of::<Lookup>());
+        assert_eq!(tool.input_schema["required"], json!(["value"]));
+        assert!(!tool.strict);
     }
 
     #[test]

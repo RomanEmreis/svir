@@ -36,7 +36,7 @@ Upstream references: [Messages](https://platform.claude.com/docs/en/api/messages
 | `system` | The system prompt: a string, or an array of `text` blocks. |
 | `stream` | `true` for the event stream. |
 | `temperature` | Rejected on `2026-10-21` (section 1). |
-| `tools` | `[{name, description, input_schema}]`, plus optional fields such as `strict`. |
+| `tools` | `[{name, description, input_schema}]`, plus optional fields such as `strict`: `true` keeps the input of a call to the schema, which has to set `additionalProperties: false` on every object. |
 | `tool_choice` | `{type: "auto"}` (the default), `{type: "any"}`, `{type: "tool", name}`, or `{type: "none"}`. The newest models reject `any` and `tool` with 400. |
 | `thinking` | `{type: "adaptive"}`, `{type: "disabled"}`, or, on older models, `{type: "enabled", budget_tokens}`. `display` is `"summarized"` or `"omitted"`. |
 | `output_config` | `effort` (`low`, `medium`, `high`, `xhigh`, `max`) and `format` (`{type: "json_schema", schema}`). |
@@ -118,6 +118,12 @@ so input pieces may arrive after a pause.
 | `pause_turn` | A server tool's loop reached its limit; the turn continues in a later request. |
 | `refusal` | Safety classifiers declined; text already streamed stays. `stop_details` says why. |
 | `model_context_window_exceeded` | The answer filled the model's context window. |
+| `schema_enforcement_failed` | On models later than Claude 5.5, the output never matched the schema of a strict tool or of `output_config.format`. The answer is to be discarded; it is billed. |
+
+On those models a strict call that does not match is left out of the answer, with the calls after
+it. On a stream its block stays open: it gets no `content_block_stop`, no block follows it, and the
+answer ends with `schema_enforcement_failed`, another early stop such as `max_tokens` or `refusal`,
+or an `error` event.
 
 ### 3.4 Usage
 

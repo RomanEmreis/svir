@@ -233,6 +233,7 @@ fn head(request: &Request) -> Result<Head<'_>, Error> {
                 name: &tool.name,
                 description: &tool.description,
                 input_schema: &tool.input_schema,
+                strict: tool.strict,
             })
             .collect(),
         tool_choice,
@@ -491,6 +492,8 @@ struct WireTool<'a> {
     name: &'a str,
     description: &'a str,
     input_schema: &'a Value,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    strict: bool,
 }
 
 #[derive(Serialize)]

@@ -128,6 +128,10 @@ and `required` or a named function with 400 and
 `tool_choice=function "open_locker" requires --tool-call-parser to be set`; `none` is taken.
 With the parser it keeps all four, and finishes a call of a named function with `stop` (3.3).
 
+A function may carry `"strict": true`, off when left out: OpenAI then keeps the arguments of a call
+to `parameters`, and rejects with 400 a schema that does not set `additionalProperties: false` on
+every object and list all of its properties as required.
+
 A model without tool support may ignore tools or fail. Tool calling needs a tool-capable model
 and must be verified per model.
 
@@ -269,7 +273,8 @@ Result: `call-a` is `lookup({"value":1})`, `call-b` is `lookup({"value":2})`.
 - With `stream_options.include_usage`, usage arrives in a separate chunk after the finish reason,
   with an empty `choices` array, before `[DONE]`.
 - Fields: `prompt_tokens`, `completion_tokens`, `total_tokens`, and optionally
-  `completion_tokens_details.reasoning_tokens`.
+  `completion_tokens_details.reasoning_tokens`, and `cached_tokens` and `cache_write_tokens` of
+  `prompt_tokens_details`: the tokens of the prompt read from the server's cache and written to it.
 - A server that does not support it sends no usage at all; the answer is still complete.
 - Usage is reported once.
 - mlx-lm's usage chunk has `object: "chat.completion"`, not `chat.completion.chunk`. mlx-lm and

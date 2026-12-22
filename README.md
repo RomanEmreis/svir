@@ -3,7 +3,7 @@
 A small, composable Rust SDK for talking to large language models: the wire protocol between your
 application and a model server, and nothing it does not need.
 
-[![latest](https://img.shields.io/badge/latest-0.2.3-blue)](https://crates.io/crates/svir)
+[![latest](https://img.shields.io/badge/latest-0.2.4-blue)](https://crates.io/crates/svir)
 [![rustc](https://img.shields.io/badge/rustc-1.85+-964B00)](https://releases.rs/docs/1.85.0/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-violet.svg)](#license)
 [![CI](https://github.com/RomanEmreis/svir/actions/workflows/rust.yml/badge.svg)](https://github.com/RomanEmreis/svir/actions/workflows/rust.yml)
@@ -18,7 +18,7 @@ application and a model server, and nothing it does not need.
 
 ```toml
 [dependencies]
-svir = "0.2.3"
+svir = "0.2.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -63,9 +63,10 @@ let answer = openai.complete(&request).await?;
 ```
 
 Plain HTTP is all a server on loopback needs. For HTTPS, pick a crypto provider for rustls:
-`features = ["tls-ring"]`, or `["tls-aws-lc"]` for a build that has aws-lc-rs already. Without
-either, an `https` URL is refused when the client is built, unless the client has an HTTP backend
-of its own (`.http(backend)`), which brings its TLS.
+`features = ["tls-ring"]`, which builds without a C toolchain, or `["tls-aws-lc"]`, which has
+post-quantum key exchange and suits a build that has aws-lc-rs already. Without either, an `https`
+URL is refused when the client is built, unless the client has an HTTP backend of its own
+(`.http(backend)`), which brings its TLS.
 
 ## What it covers
 

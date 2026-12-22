@@ -17,7 +17,8 @@
           "input": 5,
           "output": 1,
           "total": 6,
-          "reasoning": 0
+          "reasoning": 0,
+          "cache_read": 0
         }
       }
     },

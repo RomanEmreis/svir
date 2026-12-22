@@ -482,6 +482,10 @@ default features off avoided it, but only for a build that knew to.
 - `tls-ring` uses ring: it builds without a C toolchain on every platform. `tls-aws-lc` uses
   aws-lc-rs, for a build that has it already or wants it. With both on, aws-lc-rs is used.
 - Whichever it is, svir passes it to rustls explicitly and never depends on the default.
+- `tls-aws-lc` prefers a post-quantum key exchange, `X25519MLKEM768`; ring has none. rustls
+  deprecated its ring provider for that in 0.23.48, with nothing in its place. `tls-ring` stays,
+  and stays the one the docs show first, because it builds everywhere. It lasts as long as rustls
+  0.23 has the provider; the question comes back with the next rustls.
 - An `https` URL for the built-in transport without either is `Config` when the client is
   built, and the error names both features.
 - A backend of the caller's own (D25) brings its TLS, so its `https` URL is not refused. A
@@ -491,7 +495,9 @@ default features off avoided it, but only for a build that knew to.
 *Revised 2026-11-25, for 0.2: `tls` was on by default and meant ring. It is now `tls-ring`, and
 neither TLS feature is on by default. The names say which provider each one is, and a manifest
 that names `tls` fails to resolve rather than quietly losing HTTPS. Revised 2026-12-20, for
-0.2.2: an `https` URL without a TLS feature was refused whatever the backend (#40).*
+0.2.2: an `https` URL without a TLS feature was refused whatever the backend (#40). Revised
+2026-12-22, for 0.2.4: what the choice means for the key exchange, and how long `tls-ring` lasts
+(#51).*
 
 ### D35. A filtered answer is its own finish reason; other answer-changing anomalies fail
 
@@ -698,11 +704,16 @@ neutral (O6).
 - A refusal makes the finish `Refusal` whether the model stopped or the output limit cut it off.
   A content filter's block is still `ContentFilter`, the stronger statement (D35).
 - Content and a refusal in one answer, in either order, are `Protocol` in both modes: the server
-  contradicts itself about what the answer is (P8). So is a refusal with tool calls.
+  contradicts itself about what the answer is (P8). So is a refusal with tool calls. On the
+  Messages API a refusal is a stop, not a kind of content, and may come after a call or inside
+  one: there the calls are cut calls, never to run (D47), and the finish is `Refusal`.
 - An empty or null `refusal` is no refusal: Azure sends `"refusal": null` on every first delta.
 
 Added to the next request, the refusal is the model's text and goes back as `content`; the
 `refusal` field of an assistant message is not written.
+
+*Revised 2026-12-22, for 0.2.4: a Messages refusal with calls was `Protocol`, and its text and
+usage were lost.*
 
 ### D43. One reasoning text under both keys is one piece
 
@@ -789,6 +800,9 @@ so a tool set cannot be handed it (D18). In both modes:
 Added to the next request, the answer is its text and its reasoning. Cut calls are not sent back,
 so the server waits for no results; a caller that wants the model to go on says so in the next
 message.
+
+*Revised 2026-12-22, for 0.2.4: the calls of a Messages answer that ended with a refusal (D42) or
+short of its schema (D67) are cut calls too.*
 
 ### D48. The lean retry can be turned off
 
@@ -1106,6 +1120,57 @@ the failure in hand.
   also why it has to be printable and short. The `Trace` layer records it.
 - With a `Retry` layer, the ID is that of the attempt whose answer or failure the caller gets.
 
+### D66. A tool is strict only when asked, on every API
+
+`Tool::strict(true)` asks the server to keep the arguments of a call to the schema, as
+`Schema::strict` asks it for an answer (D41), and for the same reasons it is the caller's to set.
+All three wire APIs have the flag. On the newest Claude models it is also what is left of a
+forced call: they refuse `any` and a named tool (P18), and the API's advice is a strict tool, with
+the call asked for in the prompt. svir knows no model names, so a required call there stays the
+server's 400.
+
+- Off is the default, and is absent from the serde form (D22). A `Toolbox` sets it on the `Tool`s
+  it describes; `Tool::of::<T>(name, description)`, under `schemars`, is a tool with a derived
+  schema to set it on.
+- Chat Completions and the Messages API are not strict unless told, so the flag is sent only when
+  on (P11). The Responses API makes a schema strict where it can when the flag is left out:
+  optional properties become required, which the caller did not ask for and could not see. There
+  svir sends `strict: false` for a tool that is not strict, so that the flag means one thing
+  everywhere. It is an exception to P11, as D21 is.
+- The schema is sent as given. One that strict mode does not take is the server's 400: rewritten
+  by svir, it would no longer say what the caller's type says (D41).
+
+Resolves #45.
+
+### D67. An answer that never matched its schema is its own finish reason
+
+The Messages API ends an answer with `schema_enforcement_failed` when the model could not keep to
+the schema of a strict tool or of the response format. The response is a `200` and is billed; the
+text may be JSON cut short, and a call may stop inside its block. The API's advice is to discard
+the answer, run none of its calls, and send the request again, which can succeed.
+
+svir failed it as an unknown stop reason, `Unsupported` (D35): an error that says the request
+cannot work, and loses the usage of an answer that was paid for. It is an outcome the server
+names, as a filter's stop and a refusal are, so it is a finish, `FinishReason::SchemaMismatch`, in
+both modes. The text, the reasoning, and the usage are kept. Every call the answer began, a whole
+one included, is in `cut_calls` (D47), and `parse` fails on the finish (D41). Sending the request
+again is the caller's: the answer had started, and nothing is retried after that (D16).
+
+### D68. Cached tokens are shares of the input
+
+`Usage::input` is the whole prompt on every API, and stays so. `Usage::cache_read` and
+`Usage::cache_write` say how much of it the server read from its prompt cache and wrote to it, for
+a caller to see whether caching works and what the prompt cost. All three APIs report both: Chat
+Completions and the Responses API within their input count, the Messages API beside it, where svir
+adds them up (P19).
+
+They are optional, absent from the serde form when unset (D22), and hold what the server said: a
+reported zero is `Some(0)`, and a count a server does not send is `None`. The split by the
+lifetime of a cache entry, which two of the APIs report, is not kept. Admission (P14) does not
+change: cached tokens fill the context as others do.
+
+Resolves the first half of #44; asking for caching on the Messages API is the other.
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is
@@ -1185,7 +1250,7 @@ from the one already seen for that index is `Protocol`.
 `reasoning_effort`, `stream_options`, `tool_choice`, `response_format`, `n`) only when the
 request sets it. Server defaults already cover what is left out, and every extra field is one
 more thing a strict server can reject. A tool choice or a response format set to the default is
-not sent either (D40). D21 is the one exception.
+not sent either (D40). The exceptions are D21, and `strict: false` on the Responses API (D66).
 
 ### P12. Message layout
 
@@ -1232,8 +1297,9 @@ in bytes, which never underestimates text, with each image counted as no more th
   `content`, and `is_error: true` for a failed result (D37), which the API has a field for.
 - Messages of one wire role in a row are joined into one, as a tool message and the user message
   after it are.
-- Tools are `{name, description, input_schema}`. A tool choice is `{type: "none"}`,
-  `{type: "any"}` for a required call, or `{type: "tool", name}`; `auto` is not sent (D40).
+- Tools are `{name, description, input_schema}`, with `strict` only when on (D66). A tool choice
+  is `{type: "none"}`, `{type: "any"}` for a required call, or `{type: "tool", name}`; `auto` is
+  not sent (D40).
 - A schema response format is `output_config.format: {type: "json_schema", schema}`; the API
   always holds to it, so the schema's name and `strict` have no field. A JSON format without a
   schema has no layout here: `Unsupported`.
@@ -1252,13 +1318,16 @@ in bytes, which never underestimates text, with each image counted as no more th
   (`input_json_delta`; its arguments are the pieces joined, or its starting `input` when none
   came).
 - Stop reasons: `end_turn` and `stop_sequence` are `Stop`, `max_tokens` and
-  `model_context_window_exceeded` are `Length`, `tool_use` is `ToolCalls`, and `refusal` is
-  `Refusal`, the text before it kept (D42). Any other, `pause_turn` included, is `Unsupported`:
-  svir sends no server tools.
+  `model_context_window_exceeded` are `Length`, `tool_use` is `ToolCalls`, `refusal` is
+  `Refusal`, the text before it kept (D42), and `schema_enforcement_failed` is `SchemaMismatch`
+  (D67). Any other, `pause_turn` included, is `Unsupported`: svir sends no server tools.
+- A block may still be open at the end of an answer that stopped early: `Length`, `Refusal`, or
+  `SchemaMismatch`. With any other finish it is `Protocol`.
 - Calls with a `Stop` finish are an answer of calls, `ToolCalls` (D45). A call's index in
   `ToolCallDelta` is its place among the calls, not among the blocks.
 - Usage: input is `input_tokens` plus the cache's `cache_creation_input_tokens` and
-  `cache_read_input_tokens`, the API's own total of the prompt; output is the last
+  `cache_read_input_tokens`, the API's own total of the prompt, and the two on their own are
+  `cache_write` and `cache_read` (D68); output is the last
   `output_tokens`, which `message_delta` reports as a running total; reasoning is
   `output_tokens_details.thinking_tokens` when reported. No total is reported.
 - Fields added to the objects of known events are read past in both modes, under the versioning
@@ -1283,9 +1352,9 @@ in bytes, which never underestimates text, with each image counted as no more th
   they came.
 - A tool result is a `function_call_output` item with the caller's string as `output`, and
   `error: ` before it for a failed result (D37), as the API has no field for it.
-- Tools are `{type: "function", name, description, parameters}`, without `strict`, so the API's
-  default applies (P11). A tool choice is `"none"`, `"required"`, or
-  `{type: "function", name}`; `auto` is not sent (D40).
+- Tools are `{type: "function", name, description, parameters, strict}`, with `strict` always
+  sent (D66). A tool choice is `"none"`, `"required"`, or `{type: "function", name}`; `auto` is
+  not sent (D40).
 - Effort is `reasoning.effort`, `Off` as `none` and every other level by its name (D46).
 - A schema response format is `text.format: {type: "json_schema", name, schema}`, with
   `strict` only when set (D41); a JSON format is `{type: "json_object"}`.
@@ -1311,7 +1380,8 @@ in bytes, which never underestimates text, with each image counted as no more th
   `max_output_tokens` and `ContentFilter` for `content_filter`; any other reason is
   `Unsupported`. Text and a refusal in one answer are `Protocol` in both modes, as for Chat.
 - Usage is the terminal event's `response.usage`: `input_tokens`, which counts the cached
-  tokens, `output_tokens`, `total_tokens`, and `output_tokens_details.reasoning_tokens`.
+  tokens, `output_tokens`, `total_tokens`, `output_tokens_details.reasoning_tokens`, and
+  `cached_tokens` and `cache_write_tokens` of `input_tokens_details` (D68).
 - A call's index in `ToolCallDelta` is its place among the calls, not among the items.
 - Fields added to the objects of known events are read past in both modes (D61). What makes the
   answer ambiguous is `Protocol` in both modes (P8): a delta for an item that is not open, a
