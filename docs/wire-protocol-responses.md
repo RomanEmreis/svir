@@ -32,7 +32,7 @@ Upstream references: [Create a response](https://developers.openai.com/api/refer
 | `stream` | `true` for the event stream. |
 | `store` | Whether the response is kept on the server, for 30 days. `true` when omitted. |
 | `include` | Extra output, such as `reasoning.encrypted_content`, which reasoning items now carry by default; the value is still accepted. |
-| `max_output_tokens` | The most output tokens, reasoning included. |
+| `max_output_tokens` | The most output tokens, reasoning included. At least 16: OpenAI rejects a lower one with 400. |
 | `temperature` | As in Chat Completions. |
 | `reasoning` | `effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, as the model takes them), `summary` (`auto`, `concise`, `detailed`), `context` (`auto`, `current_turn`, `all_turns`), and `mode` (`standard`, `pro`). |
 | `text` | `format`: `{type: "text"}`, `{type: "json_object"}`, or `{type: "json_schema", name, schema, strict, description}`; and `verbosity`. |
@@ -186,6 +186,13 @@ an output limit and for a schema, which LM Studio reports and handles as above.
 off at the output limit.
 
 The other decoder fixtures are written from the API's documented event shapes.
+
+### 5.2 Azure OpenAI
+
+Run on 2026-12-23 through `tests/live.rs` with `SVIR_API=responses`: 13 of 14 tests pass. A tool
+loop completes with tools sent as `strict: false`, a strict tool is called with arguments that fit,
+and a request for a JSON schema is answered with JSON that fits it. The test that failed asked for
+8 output tokens and got a 400, below the least the API takes (2.1); it asks for 16 now.
 
 ## 6. Model listing
 
