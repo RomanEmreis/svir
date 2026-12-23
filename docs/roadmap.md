@@ -35,14 +35,14 @@ In the order it was built, each step reviewable on its own:
     P19). Run live against LM Studio and against the hosted API
     ([wire-protocol-anthropic.md](wire-protocol-anthropic.md#6-observed-servers)).
 11. **OpenAI Responses.** `Client::openai_responses(url)` and `svir::openai::responses`
-    (D57-D61, P20, P21). Run live against LM Studio
+    (D57-D61, P20, P21). Run live against LM Studio and Azure OpenAI
     ([wire-protocol-responses.md](wire-protocol-responses.md#5-observed-servers)); not yet against
-    the hosted API.
+    OpenAI's own endpoint.
 
 ## Next
 
 - **First consumer.** A chat backend moves over; its existing tests must pass unchanged. An agent
   engine follows when convenient.
-- **A live run against the hosted Responses API.**
+- **A live run against the Responses API at OpenAI itself.**
 - **The open questions** in [decisions.md](decisions.md#open), each settled in its issue before
   the code that depends on it.

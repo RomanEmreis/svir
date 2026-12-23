@@ -119,8 +119,9 @@ async fn a_stream_is_the_answer_in_pieces() {
 #[tokio::test]
 #[ignore = "needs a model server"]
 async fn an_output_limit_is_reported() {
+    // The lowest limit the Responses API takes.
     let request = request()
-        .max_tokens(8)
+        .max_tokens(16)
         .user("Write a long essay about rivers.");
     let answer = client().complete(&request).await.unwrap();
 
