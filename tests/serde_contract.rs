@@ -185,6 +185,20 @@ fn a_request_id_serializes_only_when_there_is_one() {
 }
 
 #[test]
+fn what_was_left_out_serializes_only_when_something_was() {
+    let mut done = Completion::new(FinishReason::Stop);
+    assert_eq!(
+        serde_json::to_value(&done).unwrap(),
+        json!({"finish": "stop", "text": ""})
+    );
+
+    done.left_out.reasoning = true;
+    let stored = json!({"finish": "stop", "text": "", "left_out": {"reasoning": true}});
+    assert_eq!(serde_json::to_value(&done).unwrap(), stored);
+    assert_eq!(serde_json::from_value::<Completion>(stored).unwrap(), done);
+}
+
+#[test]
 fn cached_tokens_serialize_only_when_reported() {
     let mut usage = Usage::new(3000, 12);
     usage.cache_read = Some(2048);

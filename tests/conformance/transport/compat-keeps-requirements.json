@@ -1,7 +1,12 @@
 {
-  "description": "The lean retry, and every request after it, leaves out the optional fields but keeps what the answer must meet: tool_choice and response_format.",
+  "description": "Every attempt, and every request after them, leaves out optional fields but keeps what the answer must meet: tool_choice and response_format.",
   "config": {"base_url": "{server}/v1"},
   "server": [
+    {
+      "status": 400,
+      "headers": {"content-type": "application/json"},
+      "body": "{\"error\":{\"code\":\"unsupported_parameter\",\"message\":\"secret-server-detail\"}}"
+    },
     {
       "status": 400,
       "headers": {"content-type": "application/json"},
@@ -30,7 +35,12 @@
         "messages": [{"role": "user", "parts": [{"text": "hi"}]}]
       },
       "expect": {
-        "completion": {"finish": "stop", "text": "42", "usage": {"input": 24, "output": 3, "total": 27}}
+        "completion": {
+          "finish": "stop",
+          "text": "42",
+          "usage": {"input": 24, "output": 3, "total": 27},
+          "left_out": {"reasoning": true, "usage": true}
+        }
       }
     },
     {
@@ -44,7 +54,12 @@
         "messages": [{"role": "user", "parts": [{"text": "hi"}]}]
       },
       "expect": {
-        "completion": {"finish": "stop", "text": "42", "usage": {"input": 24, "output": 3, "total": 27}}
+        "completion": {
+          "finish": "stop",
+          "text": "42",
+          "usage": {"input": 24, "output": 3, "total": 27},
+          "left_out": {"usage": true}
+        }
       }
     }
   ],
@@ -52,24 +67,25 @@
     {
       "method": "POST",
       "path": "/v1/chat/completions",
-      "body_includes": {
-        "reasoning_effort": "low",
-        "stream_options": {"include_usage": true},
-        "tool_choice": "none",
-        "response_format": {"type": "json_object"}
-      }
+      "body_includes": {"model": "m", "reasoning_effort": "low", "stream_options": {"include_usage": true}, "tool_choice": "none", "response_format": {"type": "json_object"}}
     },
     {
       "method": "POST",
       "path": "/v1/chat/completions",
-      "body_includes": {"tool_choice": "none", "response_format": {"type": "json_object"}},
+      "body_includes": {"model": "m", "stream_options": {"include_usage": true}, "tool_choice": "none", "response_format": {"type": "json_object"}},
+      "body_excludes": ["reasoning_effort"]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body_includes": {"model": "m", "tool_choice": "none", "response_format": {"type": "json_object"}},
       "body_excludes": ["reasoning_effort", "stream_options"]
     },
     {
       "method": "POST",
       "path": "/v1/chat/completions",
-      "body_includes": {"tool_choice": "none", "response_format": {"type": "json_object"}},
-      "body_excludes": ["reasoning_effort", "stream_options"]
+      "body_includes": {"model": "m", "reasoning_effort": "low", "tool_choice": "none", "response_format": {"type": "json_object"}},
+      "body_excludes": ["stream_options"]
     }
   ]
 }

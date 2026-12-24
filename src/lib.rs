@@ -98,7 +98,8 @@ pub use error::{Error, ErrorKind, Result};
 pub use message::{Image, Message, Part, Role, Source, TextFile, ToolResult};
 pub use request::{Effort, Request, ResponseFormat, Schema};
 pub use response::{
-    Completion, Event, FinishReason, Reasoning, ReasoningSource, Timing, ToolCallDelta, Usage,
+    Completion, Event, FinishReason, LeftOut, Reasoning, ReasoningSource, Timing, ToolCallDelta,
+    Usage,
 };
 pub use tool::{Tool, ToolCall, ToolChoice};
 pub use tools::{ToolOutput, Toolbox, Tools};

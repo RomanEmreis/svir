@@ -250,6 +250,39 @@ impl Timing {
     }
 }
 
+/// The optional fields a request went without: a Chat Completions server refused them, and the
+/// client sent the request again, or a later one from the start, with the rest.
+///
+/// It says what was not sent, not what the server did instead: a model whose effort was left out
+/// reasons as its own default has it. See `ClientBuilder::lean_retry`, which turns this off.
+///
+/// ```
+/// use svir::{Completion, FinishReason};
+///
+/// let mut done = Completion::new(FinishReason::Stop);
+/// assert!(done.left_out.is_empty());
+///
+/// done.left_out.reasoning = true;
+/// assert!(!done.left_out.is_empty());
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LeftOut {
+    /// The effort set with [`Request::reasoning`](crate::Request::reasoning).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning: bool,
+    /// Asking for token usage. The answer has none, unless the server reports it unasked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage: bool,
+}
+
+impl LeftOut {
+    /// Whether everything the request set was sent.
+    pub fn is_empty(&self) -> bool {
+        !self.reasoning && !self.usage
+    }
+}
+
 /// A whole answer: what [`Event::Completed`] carries, and what `Client::complete` returns.
 ///
 /// Turned into a [`Message`](crate::Message), or added with
@@ -307,6 +340,10 @@ pub struct Completion {
     /// Set by the client; a decoder alone has no headers to read it from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// The optional fields the request set and the client did not send, because the model
+    /// refused them. Set by the client.
+    #[serde(default, skip_serializing_if = "LeftOut::is_empty")]
+    pub left_out: LeftOut,
 }
 
 impl Completion {
@@ -323,6 +360,7 @@ impl Completion {
             usage: None,
             timing: None,
             request_id: None,
+            left_out: LeftOut::default(),
         }
     }
 

@@ -1,0 +1,57 @@
+{
+  "description": "An attempt that fails for another reason is the last: the original error is reported and nothing is learned (D69).",
+  "config": {"base_url": "{server}/v1"},
+  "server": [
+    {"status": 400, "headers": {"content-type": "text/plain"}, "body": "first complaint"},
+    {"status": 503, "headers": {"content-type": "text/plain"}, "body": "second complaint"},
+    {
+      "status": 200,
+      "headers": {"content-type": "text/event-stream"},
+      "body_file": "../decoder/final.sse"
+    }
+  ],
+  "calls": [
+    {
+      "request": {
+        "model": "m",
+        "reasoning_effort": "low",
+        "include_usage": true,
+        "messages": [{"role": "user", "parts": [{"text": "hi"}]}]
+      },
+      "expect": {"error": "unsupported", "retryable": false, "message": "first complaint"}
+    },
+    {
+      "request": {
+        "model": "m",
+        "reasoning_effort": "low",
+        "include_usage": true,
+        "messages": [{"role": "user", "parts": [{"text": "hi"}]}]
+      },
+      "expect": {
+        "completion": {
+          "finish": "stop",
+          "text": "42",
+          "usage": {"input": 24, "output": 3, "total": 27}
+        }
+      }
+    }
+  ],
+  "expect_requests": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body_includes": {"model": "m", "reasoning_effort": "low", "stream_options": {"include_usage": true}}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body_includes": {"model": "m", "stream_options": {"include_usage": true}},
+      "body_excludes": ["reasoning_effort"]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body_includes": {"model": "m", "reasoning_effort": "low", "stream_options": {"include_usage": true}}
+    }
+  ]
+}

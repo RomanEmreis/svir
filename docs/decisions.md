@@ -80,9 +80,12 @@ conservative context-admission estimate, so admission needs no body in memory.
 
 ### D11. Compatibility learning is part of the transport
 
-The first 400/422 on a request carrying optional fields triggers one retry without them; success
-marks the server as strict for all later requests through the same handle. The retry can be
-turned off (D48).
+A 400 or 422 to a request carrying optional fields is retried without them, and what turns out to
+be refused is left out of later requests through the same handle. The order of the attempts and
+what is remembered are in D69. The retry can be turned off (D48).
+
+*Revised 2026-12-24, for 0.2.5: one refusal left both fields out of every later request, for
+every model behind the URL (#43).*
 
 ### D12. A typed error taxonomy
 
@@ -644,9 +647,10 @@ They are not optional fields in the sense of D11. `reasoning_effort` and `stream
 left out without changing what the answer is: the effort is a hint, and usage is reported or
 not. A tool choice and a response format are what the answer must meet. Without them it is not
 what was asked for, and the caller acts on it as if it were: it runs the tool it required, or
-parses the JSON it asked for. So the lean retry keeps them, a server learned to be strict still
-gets them, and their presence alone triggers no retry. A server that does not take them rejects
-the request, `Unsupported` with its message, and the caller decides what to ask instead.
+parses the JSON it asked for. So the lean retry keeps them, later requests to a model that refused
+an optional field still carry them, and their presence alone triggers no retry. A server that does
+not take them rejects the request, `Unsupported` with its message, and the caller decides what to
+ask instead.
 
 A server may also take a requirement and not keep it: LM Studio accepts `required` and answers
 without a call. svir does not check the answer against the tool choice, as it does not check it
@@ -812,12 +816,14 @@ its attempts itself. The retry is a request it did not make, with settings it di
 the client keeps them for every later request. With vLLM and Qwen3.8, `high` was rejected, and the
 retry got the template's default, `xhigh` (wire-protocol 2.5): the caller asked for less reasoning
 and got more, and its later requests lost the effort and usage too, with nothing said.
+Only the refused level is left out since 0.2.5 (D69), and the answer says so (D70), but the retry
+is still a request the caller did not make.
 
 `ClientBuilder::lean_retry(false)` turns it off. A 400 or 422 to a request with optional fields is
 then reported as any other, `Unsupported` with the server's message, and nothing is learned: the
 next request carries its fields again, and the caller decides what to ask instead. It is on by
 default, so D11 holds for everyone else, and it applies to `stream`, `complete`, and `send` alike.
-What a retried answer left out is not reported yet (O20).
+What an answer went without is on the answer (D70).
 
 ### D49. An image counts for no more than a set number of tokens in admission
 
@@ -1171,6 +1177,57 @@ change: cached tokens fill the context as others do.
 
 Resolves the first half of #44; asking for caching on the Messages API is the other.
 
+### D69. What was refused is learned, one field at a time, per model
+
+A 400 does not say which field it is about. It may come from a server that knows neither
+`reasoning_effort` nor `stream_options`, or from a model whose template does not take this level:
+vLLM with Qwen3.8 refuses `high` and takes `medium` (wire-protocol 2.5). One flag for both turned
+the effort and the usage off for every level and every model, after one request (#43).
+
+- **Fields are given up one at a time**: the request goes again without the effort, and if that is
+  refused with 400 or 422 too, without `stream_options` as well. The effort is first because
+  every server seen takes `stream_options`. That is three requests at most, none of which
+  generated anything before it was refused. The order needs no knowledge of the server;
+  recognizing the field in the error's text would be a guess for each one, and breaks when the
+  text changes.
+- **Only what the answer proves is remembered**: the field given up last. When the third attempt
+  succeeds, `stream_options` is refused and the effort may not be, so the next request carries it.
+- **A refusal is of one level, or of `stream_options`, by one model.** The template belongs to the
+  model, and behind a gateway so may the server. A server that does not know a field costs one
+  refused request for each model and level.
+- **It lasts as long as the client.** A model loaded later under the same name, or a server
+  upgraded, is met by a new client. A refusal that lapsed would send a request known to fail, on
+  a period with nothing to base it on, and a refusal is now small and visible (D70).
+- At most 256 refusals are remembered: a server may answer to any model name, and the names may
+  come from a caller's users. A request past that is answered all the same, and its refusal is
+  found out each time.
+- An attempt that fails in any other way is the last. Whatever happens after it, the error the
+  caller gets is the first one.
+
+A 400 with another cause, such as a message the template does not take, now costs three requests
+where it cost two. The refusals sit in a list behind a lock, held for a lookup and never while a
+request is sent. Few models refuse anything, so a list is enough. Nothing on the path is boxed or
+dispatched dynamically (D27).
+
+Resolves #43.
+
+### D70. An answer says what its request went without
+
+`Completion::left_out`, `EventStream::left_out()`, and `RawStream::left_out()` say which optional
+fields the request set and the client did not send: in the attempt that was answered, or from the
+start, once the refusal was known. They sit where the request ID does (D65), and for the same
+reasons: known before the first event, seen by layers, and stored with the answer.
+
+- `LeftOut` has a flag per field, `reasoning` and `usage`, named for what the caller set rather than
+  for the wire. It is `#[non_exhaustive]`, and absent from the serde form when nothing was left out
+  (D22).
+- A field the request did not set is not left out.
+- It says what was not sent. What the server applied instead, such as a template's default effort,
+  is not on the wire, and svir does not claim to know it.
+- The decoder leaves it empty: it has no request. The `Trace` layer records it.
+
+Resolves O20 (#27).
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is
@@ -1452,12 +1509,6 @@ a script, over a socket or without one. It brings no dependency of its own, only
   returning the `Completion` with the value, so usage and the next turn are not lost (D13); a
   request that already sets another format; and where it lives, since deriving the schema needs
   `schemars` (D14).
-- **O20. What a lean retry left out.** With the retry on (D11, D48), nothing tells the caller that
-  an answer came from a request without its optional fields, nor which ones. A caller that allows
-  the retry and records its settings needs that. Candidates: an accessor on the client for
-  whether it learned the server is strict, or a mark on the stream or the completion of the fields
-  left out, which is a public contract (D22). Wanted with the first consumer that allows the
-  retry.
 - **O21. An assistant message's `phase`.** The Responses API marks each assistant message as
   `commentary` or `final_answer`, and asks for the mark back when the history is replayed by
   hand; it does not require it (D60). Keeping it needs a mark on text in `Completion::parts`
@@ -1469,4 +1520,5 @@ messages) by D19, O3 (compatibility retry versus context overflow) by D26, O8 (t
 by D18, O11 (assistant content with tool calls) by D24, O13 (errors inside the stream) by D29,
 O15 (an overflow without a code) by D30, O16 (whitespace before the answer) by D31, O12
 (answer-changing anomalies in lenient mode) by D35, O14 (failed tool results) by D37, O5 (admission
-for images) by D49, O7 (`Retry-After` as an HTTP date) by D62.
+for images) by D49, O7 (`Retry-After` as an HTTP date) by D62, O20 (what a lean retry left out) by
+D70.

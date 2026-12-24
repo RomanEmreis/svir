@@ -7,10 +7,7 @@ use std::{
     net::IpAddr,
     path::PathBuf,
     pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
@@ -24,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Completion, Error, ErrorKind, EventStream, Limits, Mode, RawStream, Request, Think,
+    Completion, Error, ErrorKind, EventStream, LeftOut, Limits, Mode, RawStream, Request, Think,
     anthropic::messages::{
         self,
         wire::{VERSION, VERSION_HEADER},
@@ -35,6 +32,10 @@ use crate::{
     status,
     stream::Decoding,
 };
+
+mod refused;
+
+use refused::{Optional, Refused};
 
 /// Connecting takes at most this long.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -80,7 +81,7 @@ enum Wire {
 ///
 /// Created with [`Client::openai`], [`Client::openai_responses`], or [`Client::anthropic`], and
 /// [`ClientBuilder::build`]. Cheap to clone; clones share the connection pool and what was
-/// learned about the server, such as that it rejects optional fields.
+/// learned about the server: the optional fields each of its models refuses.
 ///
 /// `B` is the HTTP backend: the built-in [`Hyper`] unless the builder is given another. Most code
 /// never names it and writes `Client`.
@@ -107,7 +108,7 @@ pub struct Client<B = Hyper> {
 
 struct Inner<B> {
     http: B,
-    /// Set once when the client is built, as everything here but `lean`.
+    /// Set once when the client is built, as everything here but `refused`.
     wire: Wire,
     /// Where answers are generated.
     generate_url: Box<str>,
@@ -120,7 +121,7 @@ struct Inner<B> {
     layers: Box<[Box<dyn Erased<B>>]>,
     idle: Option<Duration>,
     include_usage: bool,
-    /// Whether a rejection of the optional fields is retried without them (D48).
+    /// Whether a request rejected with optional fields is retried without them (D48).
     lean_retry: bool,
     mode: Mode,
     limits: Limits,
@@ -128,8 +129,8 @@ struct Inner<B> {
     context: Option<u64>,
     /// The most one image counts for in admission; the encoder's default when `None`.
     image_tokens: Option<u64>,
-    /// The server rejected the optional fields once; they are left out from now on.
-    lean: AtomicBool,
+    /// The optional fields each model refused; they are left out from then on.
+    refused: Refused,
 }
 
 impl<B> Clone for Client<B> {
@@ -444,44 +445,68 @@ impl<B: Backend> Client<B> {
         read(&listing)
     }
 
-    /// Opens the answer stream, learning on the way whether the server takes optional fields.
+    /// Opens the answer stream, learning on the way which optional fields the model refuses.
     async fn open(&self, request: &Request) -> Result<RawStream<B>, Error> {
-        let lean = self.inner.lean.load(Ordering::Relaxed);
-        let error = match self.attempt(request, lean).await {
+        let inner = &self.inner;
+        if inner.wire != Wire::Chat {
+            return self.attempt(request, LeftOut::default()).await;
+        }
+
+        // In the order they are given up: a model that refuses a level is more common than a
+        // server that does not report usage.
+        let asks_usage = request.include_usage.unwrap_or(inner.include_usage);
+        let optional = [
+            request.reasoning.map(Optional::Effort),
+            asks_usage.then_some(Optional::Usage),
+        ];
+        let mut left_out = LeftOut::default();
+        for field in optional.into_iter().flatten() {
+            if inner.refused.contains(&request.model, field) {
+                left_out = left_out.with(field);
+            }
+        }
+
+        let error = match self.attempt(request, left_out).await {
             Ok(bytes) => return Ok(bytes),
             Err(error) => error,
         };
+        if !inner.lean_retry || !may_be_about_a_field(&error) {
+            return Err(error);
+        }
 
-        // A 400 or 422 to a request with optional fields may be about those fields. Nothing was
-        // generated, so one attempt without them is safe. A rejection the body explains, a context
-        // overflow or a blocked prompt, is not about them (D26, D36). What the answer must meet,
-        // the tool choice and the response format, is not optional: the attempt keeps it (D40).
-        // A caller may turn the attempt off, and has the rejection then (D48).
-        let optional = request.reasoning.is_some()
-            || request.include_usage.unwrap_or(self.inner.include_usage);
-        if self.inner.lean_retry
-            && self.inner.wire == Wire::Chat
-            && !lean
-            && optional
-            && matches!(error.status(), Some(400 | 422))
-            && error.kind() == ErrorKind::Unsupported
-        {
-            if let Ok(bytes) = self.attempt(request, true).await {
-                self.inner.lean.store(true, Ordering::Relaxed);
-                return Ok(bytes);
+        // Nothing was generated, so trying again without a field is safe. One is given up at a
+        // time, and the attempt that succeeds shows which was refused (D69). What the answer
+        // must meet, the tool choice and the response format, is not optional and stays (D40).
+        for field in optional.into_iter().flatten() {
+            // Compared with what this request sent, not with what is known by now: a clone may
+            // have learned the same meanwhile.
+            let without = left_out.with(field);
+            if without == left_out {
+                continue;
+            }
+
+            left_out = without;
+            match self.attempt(request, left_out).await {
+                Ok(bytes) => {
+                    inner.refused.insert(&request.model, field);
+                    return Ok(bytes);
+                }
+                Err(later) if may_be_about_a_field(&later) => {}
+                Err(_) => break,
             }
         }
+
         Err(error)
     }
 
     /// One exchange: the answer stream, or the failure, which has the response's status when the
-    /// server refused the request.
-    async fn attempt(&self, request: &Request, lean: bool) -> Result<RawStream<B>, Error> {
+    /// server refused the request. `left_out` is for Chat Completions only.
+    async fn attempt(&self, request: &Request, left_out: LeftOut) -> Result<RawStream<B>, Error> {
         let inner = &self.inner;
         let body = match inner.wire {
             Wire::Chat => {
                 let mut encoder = chat::Encoder::new()
-                    .lean(lean)
+                    .leave_out(left_out)
                     .include_usage(inner.include_usage);
                 if let Some(context) = inner.context {
                     encoder = encoder.context_tokens(context);
@@ -527,7 +552,7 @@ impl<B: Backend> Client<B> {
             .await
             .map_err(|error| error.or_request_id(id.as_deref()))?;
 
-        Ok(RawStream::new(response.body, inner.idle, id))
+        Ok(RawStream::new(response.body, inner.idle, id, left_out))
     }
 
     /// Whether a response is the answer stream: a success, and an event stream.
@@ -613,6 +638,12 @@ impl<B> fmt::Debug for Client<B> {
             .field("mode", &self.inner.mode)
             .finish_non_exhaustive()
     }
+}
+
+/// Whether a rejection may be about an optional field: a 400 or 422 the body does not explain
+/// otherwise, as a context overflow or a blocked prompt (D26, D36).
+fn may_be_about_a_field(error: &Error) -> bool {
+    matches!(error.status(), Some(400 | 422)) && error.kind() == ErrorKind::Unsupported
 }
 
 /// A builder for a [`Client`], created by [`Client::openai`], [`Client::openai_responses`], or
@@ -791,8 +822,8 @@ impl<B> ClientBuilder<B> {
     }
 
     /// Sets whether to ask a Chat Completions server for token usage, with
-    /// `stream_options.include_usage`, when a request does not say. On by default; a server
-    /// that rejects the field is detected once and remembered, unless
+    /// `stream_options.include_usage`, when a request does not say. On by default; a refusal of
+    /// the field is found out once per model and remembered, unless
     /// [`lean_retry`](Self::lean_retry) is off. The Messages and Responses APIs report usage
     /// unasked.
     ///
@@ -808,10 +839,14 @@ impl<B> ClientBuilder<B> {
     }
 
     /// Sets whether a 400 or 422 from a Chat Completions server, to a request with optional
-    /// fields, `reasoning_effort` and `stream_options`, is retried once without them. On by
-    /// default; a retry that succeeds leaves them out of every later request too. What the
-    /// answer must meet, the tool choice and the response format, is never left out, and a
-    /// rejection that says the request does not fit or was filtered is not retried.
+    /// fields, is retried without them. On by default.
+    ///
+    /// The effort is left out first, then the asking for usage too, so a rejected request is sent
+    /// at most three times. What an answer shows to be refused, this level of effort or
+    /// `stream_options`, is left out of later requests to the same model, for as long as the
+    /// client or a clone of it lives. [`Completion::left_out`] says what an answer went without.
+    /// What the answer must meet, the tool choice and the response format, is never left out,
+    /// and a rejection that says the request does not fit or was filtered is not retried.
     ///
     /// Turned off, the rejection is the call's error, [`ErrorKind::Unsupported`] with the
     /// server's message, and the next request carries the fields again: for a caller that
@@ -1095,7 +1130,7 @@ impl<B> ClientBuilder<B> {
                 think: self.think,
                 context: self.context,
                 image_tokens: self.image_tokens,
-                lean: AtomicBool::new(false),
+                refused: Refused::default(),
             }),
         })
     }

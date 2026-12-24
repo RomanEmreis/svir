@@ -33,7 +33,7 @@ In svir:
   [Reasoning](design/reasoning.md)).
 - **Transport**: the HTTP request, authentication, status mapping, timeouts, and cancellation
   ([Transport](design/transport.md)).
-- **Compatibility**: learning what a particular server accepts, once per server (D11).
+- **Compatibility**: learning which optional fields a model refuses, once per model (D11, D69).
 - **Client**: one type over every wire API, with requests, messages, and streams (D13)
   ([The API](design/api.md)).
 
@@ -66,8 +66,8 @@ Not in svir, and owned by the application:
 4. The HTTP backend, hyper unless the caller gave another (D25), sends it with `Content-Length`,
    reading the files through a `BodyStream` as it goes.
 5. A status that is not a success becomes an error of a typed kind. A 400 or 422 to a Chat
-   Completions request with optional fields is retried once without them, and the server is
-   remembered as strict (D11).
+   Completions request with optional fields is retried without them, one more at a time, and what
+   the model refused is remembered (D11, D69).
 6. The response body becomes a `RawStream`, which fails if the server goes silent for too long.
    `client.send` returns it as it is, for a proxy (D20).
 7. Otherwise the wire API's decoder reads it inside an `EventStream`: text, reasoning, and pieces
@@ -93,7 +93,7 @@ Not in svir, and owned by the application:
 | OpenAI Responses | `src/openai/responses.rs`, `src/openai/responses/` |
 | Anthropic Messages | `src/anthropic/messages.rs`, `src/anthropic/messages/` |
 | The names of the error object every wire API shares | `src/wire.rs` |
-| `Client`, `ClientBuilder`, `Model`; compatibility learning (`client`) | `src/client.rs` |
+| `Client`, `ClientBuilder`, `Model`; compatibility learning (`client`) | `src/client.rs`, `src/client/refused.rs` |
 | Status mapping and `Retry-After`; HTTP dates (`client`) | `src/status.rs`, `src/date.rs` |
 | `EventStream`, `RawStream` (`client`) | `src/stream.rs` |
 | The HTTP seam: `Backend`, `HttpRequest`, `HttpResponse`; the hyper backend (`client`) | `src/http.rs`, `src/http/hyper.rs` |
