@@ -210,6 +210,9 @@ display and an effort level; thinking turned off with an output format; a requir
 an image and a text file; and, in a tool loop, the signed thinking blocks of the answer sent back
 with its text and calls in the order they came.
 
+Run again on 2026-12-25, `tests/live.rs` having grown: all 16 pass. A system prompt marked with
+`cache_control` is read from the cache by the next request.
+
 ### 6.1 LM Studio
 
 Observed on 2026-11-26 at `/v1/messages`, serving `thinkingmachines/inkling-2-mini` and
