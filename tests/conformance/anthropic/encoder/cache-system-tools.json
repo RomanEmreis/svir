@@ -1,0 +1,75 @@
+{
+  "description": "With no system prompt, the mark goes on the last tool (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "cache_system": "short",
+    "tools": [
+      {
+        "name": "now",
+        "description": "d",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "today",
+        "description": "d",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "tools": [
+        {
+          "name": "now",
+          "description": "d",
+          "input_schema": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "name": "today",
+          "description": "d",
+          "input_schema": {
+            "type": "object",
+            "properties": {}
+          },
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

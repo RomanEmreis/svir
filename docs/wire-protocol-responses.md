@@ -32,6 +32,7 @@ Upstream references: [Create a response](https://developers.openai.com/api/refer
 | `stream` | `true` for the event stream. |
 | `store` | Whether the response is kept on the server, for 30 days. `true` when omitted. |
 | `include` | Extra output, such as `reasoning.encrypted_content`, which reasoning items now carry by default; the value is still accepted. |
+| `prompt_cache_options`, `prompt_cache_breakpoint` | As in Chat Completions; `instructions` cannot carry a breakpoint. svir sends neither (D71). |
 | `max_output_tokens` | The most output tokens, reasoning included. At least 16: OpenAI rejects a lower one with 400. |
 | `temperature` | As in Chat Completions. |
 | `reasoning` | `effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, as the model takes them), `summary` (`auto`, `concise`, `detailed`), `context` (`auto`, `current_turn`, `all_turns`), and `mode` (`standard`, `pro`). |
@@ -180,7 +181,8 @@ Observed on 2026-12-05 at `/v1/responses`, LM Studio 0.4.26, serving `qwen/qwen3
   `reasoning_tokens`.
 
 Through `tests/live.rs` with `SVIR_API=responses`, 11 of 13 tests pass. The two that fail ask for
-an output limit and for a schema, which LM Studio reports and handles as above.
+an output limit and for a schema, which LM Studio reports and handles as above. On 2026-12-25,
+with LM Studio 0.4.26+4, 14 of 16 pass, and the same two fail.
 
 `responses/decoder/lmstudio-tools.sse` is a Qwen3.8 call, and `lmstudio-limit.sse` an answer cut
 off at the output limit.

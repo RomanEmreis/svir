@@ -1,0 +1,87 @@
+{
+  "description": "A tool call and a tool result carry the mark (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "tool_call": {
+              "id": "c1",
+              "name": "now",
+              "arguments": "{}"
+            }
+          }
+        ],
+        "cache": "short"
+      },
+      {
+        "role": "tool",
+        "parts": [
+          {
+            "tool_result": {
+              "call_id": "c1",
+              "content": "12:00"
+            }
+          }
+        ],
+        "cache": "short"
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "c1",
+              "name": "now",
+              "input": {},
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "c1",
+              "content": "12:00",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

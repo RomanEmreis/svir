@@ -1,0 +1,39 @@
+{
+  "description": "Caching the whole request is one top-level field: the API marks the last block itself (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "cache": "short",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

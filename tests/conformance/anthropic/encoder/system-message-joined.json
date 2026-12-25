@@ -1,0 +1,68 @@
+{
+  "description": "System messages in a row are one turn, and one may carry a cache mark (D71, D72).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Answer in French."
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Be kind."
+          }
+        ],
+        "cache": "short"
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "Answer in French."
+            },
+            {
+              "type": "text",
+              "text": "Be kind.",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

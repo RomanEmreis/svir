@@ -10,7 +10,7 @@ use crate::{
     body::{At, Body},
     encode::{
         self, Choice, FAILED_RESULT, Measure, Segments, Settings, effort_name, in_memory,
-        media_type, not_for_model, not_for_tool, not_for_user,
+        media_type, not_for_model, not_for_tool, not_for_user, only_text,
     },
 };
 #[cfg(feature = "client")]
@@ -269,7 +269,12 @@ impl Encoder {
             match message.role {
                 Role::User => {
                     separate(&mut out);
-                    user(index, message, &mut out, measure)?;
+                    input("user", index, message, &mut out, measure)?;
+                }
+                Role::System => {
+                    only_text(message)?;
+                    separate(&mut out);
+                    input("system", index, message, &mut out, measure)?;
                 }
                 Role::Assistant => {
                     separate(&mut out);
@@ -333,8 +338,9 @@ fn attachments(request: &Request) -> impl Iterator<Item = Attachment<'_>> {
         .flat_map(|(index, message)| of(index, message, false).chain(of(index, message, true)))
 }
 
-/// A user message, the one at `index`: text and files as one text, then images.
-fn user(
+/// A user or system message, the one at `index`: text and files as one text, then images.
+fn input(
+    role: &str,
     index: usize,
     message: &Message,
     out: &mut Segments,
@@ -355,7 +361,9 @@ fn user(
         }
     }
 
-    out.raw(br#"{"role":"user","content":"#);
+    out.raw(br#"{"role":"#);
+    out.string(role);
+    out.raw(br#","content":"#);
 
     if images.is_empty() {
         content_string(&texts, out, measure)?;

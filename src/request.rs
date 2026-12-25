@@ -38,6 +38,28 @@ pub enum Effort {
     Max,
 }
 
+/// How long the server is asked to keep a prompt in its cache, set with [`Request::cache`],
+/// [`Request::cache_system`], and [`Message::cache`].
+///
+/// Only the Messages API needs asking, and only it is asked. The OpenAI APIs and local servers
+/// cache on their own, and a request to them is the same with a mark or without. What the cache
+/// gave is in [`Usage::cache_read`](crate::Usage::cache_read) and
+/// [`Usage::cache_write`](crate::Usage::cache_write).
+///
+/// Writing to the cache costs more than plain input, and more for the longer lifetime; reading
+/// from it costs far less. A prompt shorter than the model's minimum is not cached, and nothing
+/// says so but the usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Cache {
+    /// The API's own default: 5 minutes from the last use.
+    Short,
+    /// An hour from the last use. A prompt that has both lifetimes must have the long ones
+    /// first.
+    Long,
+}
+
 /// The shape of the answer's text, set with [`Request::response_format`].
 ///
 /// Each wire API maps it explicitly: Chat Completions sends `response_format`, the Responses API
@@ -166,7 +188,8 @@ pub struct Request {
     /// The model, by the ID its server uses.
     pub model: String,
     /// The system prompt. A field rather than a message: each API puts it where it expects it,
-    /// as a system message, `instructions`, or `system`.
+    /// as a system message, `instructions`, or `system`. An instruction given later in the
+    /// conversation is a [`Message::system`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// The conversation, in order.
@@ -198,6 +221,12 @@ pub struct Request {
     /// arrived in. The reasoning of the Messages and Responses APIs always goes back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub send_reasoning: bool,
+    /// Whether the Messages API caches the whole request, and for how long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<Cache>,
+    /// Whether the Messages API caches the tools and the system prompt, and for how long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_system: Option<Cache>,
 }
 
 impl Request {
@@ -223,6 +252,8 @@ impl Request {
             reasoning: None,
             include_usage: None,
             send_reasoning: false,
+            cache: None,
+            cache_system: None,
         }
     }
 
@@ -469,6 +500,42 @@ impl Request {
         self.send_reasoning = send;
         self
     }
+
+    /// Asks the Messages API to cache the request up to its last block: for a conversation, whose
+    /// next request begins with all of this one. Nothing is cached there unless asked; [`Cache`]
+    /// says what the other APIs do.
+    ///
+    /// A request that ends in something new each time, such as a question about the same
+    /// document, needs a mark where the part that stays ends:
+    /// [`cache_system`](Self::cache_system) or [`Message::cache`].
+    ///
+    /// ```
+    /// use svir::{Cache, Request};
+    ///
+    /// let request = Request::new("m").cache(Cache::Short).user("Name a river.");
+    /// assert_eq!(request.cache, Some(Cache::Short));
+    /// ```
+    pub fn cache(mut self, cache: Cache) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Asks the Messages API to cache the tools and the system prompt, which come before every
+    /// message: for conversations that share them.
+    ///
+    /// ```
+    /// use svir::{Cache, Request};
+    ///
+    /// let request = Request::new("m")
+    ///     .system("The rules of the house: ...")
+    ///     .cache_system(Cache::Long)
+    ///     .user("May I bring a dog?");
+    /// assert_eq!(request.cache_system, Some(Cache::Long));
+    /// ```
+    pub fn cache_system(mut self, cache: Cache) -> Self {
+        self.cache_system = Some(cache);
+        self
+    }
 }
 
 #[cfg(test)]
@@ -514,6 +581,8 @@ mod tests {
         assert_eq!(request.tool_choice, ToolChoice::Auto);
         assert_eq!(request.response_format, ResponseFormat::Text);
         assert!(!request.send_reasoning);
+        assert_eq!(request.cache, None);
+        assert_eq!(request.cache_system, None);
 
         let request = request
             .max_tokens(16)

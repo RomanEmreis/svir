@@ -1,0 +1,74 @@
+{
+  "description": "The mark on the system prompt makes it a block; the tools come before it, so it covers them (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "cache_system": "long",
+    "tools": [
+      {
+        "name": "now",
+        "description": "d",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Be brief."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "system": [
+        {
+          "type": "text",
+          "text": "Be brief.",
+          "cache_control": {
+            "type": "ephemeral",
+            "ttl": "1h"
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "now",
+          "description": "d",
+          "input_schema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

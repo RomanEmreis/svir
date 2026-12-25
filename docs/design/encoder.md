@@ -58,11 +58,12 @@ harmless. Escapes match `serde_json` exactly.
 The Messages encoder lays the request out as P18 says: `max_tokens` required (D53), the system
 prompt a top-level string, every part a block of its own in the order given, a model message sent
 back as it came with its thinking blocks (D54), tool results as `tool_result` blocks of a user
-message with `is_error` for a failed one, and messages of one wire role in a row joined. An
-effort level is adaptive thinking, shown as a summary, at that `output_config.effort`; `Off`
-turns thinking off, and `Minimal` has no level (D52). A tool choice is `none`, `any`, or one
-tool, and a schema goes in `output_config.format`; a JSON answer without a schema has no layout
-there.
+message with `is_error` for a failed one, and messages of one wire role in a row joined. A cache
+mark is a `cache_control`: a field of the body for the whole request, and otherwise on the system
+prompt, the last tool, or the last block of a message that can carry it (D71). An effort level is
+adaptive thinking, shown as a summary, at that `output_config.effort`; `Off` turns thinking off,
+and `Minimal` has no level (D52). A tool choice is `none`, `any`, or one tool, and a schema goes
+in `output_config.format`; a JSON answer without a schema has no layout there.
 
 ## Responses
 

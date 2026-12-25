@@ -3,7 +3,7 @@
 A small, composable Rust SDK for talking to large language models: the wire protocol between your
 application and a model server, and nothing it does not need.
 
-[![latest](https://img.shields.io/badge/latest-0.2.5-blue)](https://crates.io/crates/svir)
+[![latest](https://img.shields.io/badge/latest-0.2.6-blue)](https://crates.io/crates/svir)
 [![rustc](https://img.shields.io/badge/rustc-1.85+-964B00)](https://releases.rs/docs/1.85.0/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-violet.svg)](#license)
 [![CI](https://github.com/RomanEmreis/svir/actions/workflows/rust.yml/badge.svg)](https://github.com/RomanEmreis/svir/actions/workflows/rust.yml)
@@ -18,7 +18,7 @@ application and a model server, and nothing it does not need.
 
 ```toml
 [dependencies]
-svir = "0.2.5"
+svir = "0.2.6"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -75,8 +75,8 @@ Studio, mlx-lm, llama.cpp, vLLM, and hosted endpoints; the OpenAI Responses API;
 Anthropic Messages API.
 
 - **Types**: messages with text, image, and file parts; tool descriptors, calls, and results; a
-  tool call required or forbidden; an answer as JSON, or JSON to a schema; usage; finish reasons;
-  a typed error.
+  tool call required or forbidden; an answer as JSON, or JSON to a schema; what the Messages API
+  should cache; usage; finish reasons; a typed error.
 - **Encoder**: the request body streamed from disk, attachments included, with an exact
   `Content-Length` known before the first byte. That length is also the context estimate, with
   each image capped at what a model may charge for one.

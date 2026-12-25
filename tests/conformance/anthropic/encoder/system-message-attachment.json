@@ -1,0 +1,37 @@
+{
+  "description": "A system message carries text alone (D72).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "See this."
+          },
+          {
+            "image": "p.png"
+          }
+        ]
+      }
+    ]
+  },
+  "attachments": {
+    "p.png": {
+      "media_type": "image/png",
+      "hex": "010203"
+    }
+  },
+  "expect": {
+    "error": "unsupported"
+  }
+}

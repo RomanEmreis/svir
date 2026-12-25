@@ -39,6 +39,7 @@ instead says so.
 | `tools`, `tool_choice` | See 2.4 |
 | `response_format` | See 2.6 |
 | `stream_options` | `{"include_usage": true}` requests a trailing usage chunk. Optional: see 2.5 |
+| `prompt_cache_options`, `prompt_cache_breakpoint` | From GPT-5.6 on, where OpenAI caches a prompt: `mode` `implicit`, the default, at the latest message, or `explicit`, only at the content parts marked with `prompt_cache_breakpoint: {"mode": "explicit"}`. Earlier models cache on their own, and Azure OpenAI answers these fields with 400 for them. svir sends neither (D71) |
 | `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; which a model takes is the model's. Optional: see 2.5 |
 
 ### 2.2 Messages
@@ -67,6 +68,12 @@ instead says so.
 - **Reasoning sent back**: when a server returned reasoning as `reasoning_content` or
   `reasoning`, the next request repeats it on that assistant message under the same key,
   unchanged.
+- **System messages after the first**: OpenAI takes `system` or `developer` messages anywhere. On
+  a local server the model's chat template decides: Qwen3.8's raises "System message must be at the
+  beginning." for one that is not first, and "Unexpected message role." for `developer`. LM Studio
+  0.4.26+4 takes both with that model: it joins the texts of all of them into one system message,
+  on all three of its APIs. Its Messages endpoint takes no `developer`, which that API does not
+  have.
 
 ### 2.3 Size
 

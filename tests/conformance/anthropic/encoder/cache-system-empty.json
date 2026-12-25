@@ -1,0 +1,68 @@
+{
+  "description": "The API takes no mark on empty text: with an empty system prompt it goes on the last tool (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "cache_system": "short",
+    "tools": [
+      {
+        "name": "now",
+        "description": "d",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": ""
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "system": "",
+      "tools": [
+        {
+          "name": "now",
+          "description": "d",
+          "input_schema": {
+            "type": "object",
+            "properties": {}
+          },
+          "cache_control": {
+            "type": "ephemeral"
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

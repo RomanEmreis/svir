@@ -119,14 +119,16 @@ accept a `Request` or a `&Request`.
 **Requests.** `Request::new(model)`, then:
 
 - `.system(text)`: the system prompt is a field of the request, not a message; each adapter puts
-  it where its API expects it (first message, or a top-level field);
+  it where its API expects it (first message, or a top-level field); an instruction given later
+  is a `Message::system` (D72);
 - `.user(text)` as a shortcut, `.message(Message)` in general;
 - `.assistant(completion)` adds a model answer with its text, tool calls, and reasoning, so
   nothing needed for the next turn can be lost; `.tool_result(id, content)` and
   `.tool_results(results)` answer calls;
 - `.tools(&toolbox)` with anything implementing `Toolbox` (D18), or `.tool(Tool)`;
 - `.tool_choice(ToolChoice)` and `.response_format(format)`: what the answer must meet (D40);
-- `.reasoning(Effort)`, `.max_tokens(n)`, `.temperature(t)`, `.send_reasoning(bool)`.
+- `.reasoning(Effort)`, `.max_tokens(n)`, `.temperature(t)`, `.send_reasoning(bool)`;
+- `.cache(Cache)` and `.cache_system(Cache)`: what the Messages API caches (D71).
 
 `Effort` is `Off`, `Minimal`, `Low`, `Medium`, `High`, `XHigh`, or `Max` (D46). Each adapter
 maps it explicitly: Chat Completions sends `reasoning_effort` (`Off` as `none`); an API that takes
@@ -1228,6 +1230,57 @@ reasons: known before the first event, seen by layers, and stored with the answe
 
 Resolves O20 (#27).
 
+### D71. A cache mark asks the Messages API to cache, and writes nothing elsewhere
+
+The Messages API caches only what a request asks it to, up to a `cache_control` mark, and bills a
+long prompt in full on every turn otherwise. There are three places to ask from, by what stays the
+same between requests:
+
+- `Request::cache(Cache)`: the whole request, for a conversation. It is the API's top-level
+  `cache_control`, which moves with the last block, so nothing has to be moved by the caller.
+- `Request::cache_system(Cache)`: the tools and the system prompt, for conversations that share
+  them. The mark is on the prompt, which becomes a block; the tools come before it. With no
+  prompt, or an empty one, it is on the last tool.
+- `Message::cache(Cache)`: everything up to the end of a message, for a document asked about
+  again. The mark is on the message's last block that can carry one, which thinking cannot.
+
+`Cache` is `Short`, the API's default of 5 minutes, or `Long`, an hour, sent as `ttl: "1h"`.
+Named for what they are to the caller, since another API's lifetimes differ. The marks are absent
+from the serde form when not set (D22). `Cache` is not in the prelude: the name is a common one.
+
+**On Chat Completions and the Responses API a mark writes nothing**, and is not an error, though a
+field with no layout is `Unsupported` elsewhere. Those APIs cache on their own, so what the mark
+asks for happens without it, and the answer is the same either way. OpenAI has a field for a
+boundary of the caller's choice, `prompt_cache_breakpoint`, but only from GPT-5.6 on: earlier
+models answer it with 400, and local servers do not know it. A request that caches on one API has
+to work on the others; a field that chooses the boundary on OpenAI can be added when it is needed.
+
+**The limits are the server's to enforce**: four marks in a request, the long lifetime before the
+short one, a minimum length under which nothing is cached. The first two are a 400 that says so
+and bills nothing; the last shows in the usage (D68). svir would have to follow each change of
+them, and a compatible server may have others.
+
+Resolves #44.
+
+### D72. A system message inside the conversation
+
+`Role::System` and `Message::system(text)` are an instruction that applies from its place in the
+conversation on. A change to `Request::system` rewrites the start of every later request, which
+loses what the server cached, and a user message is read as the user's words.
+`Request::system` stays the system prompt.
+
+- All three APIs get the role as `system`, where the caller put the message. `developer` is
+  OpenAI's name for the same, which a local chat template may not know, as Qwen3.8's does not.
+- It carries text alone: anything else is `Unsupported` before anything is sent.
+- **Where it may stand is the server's to say.** The Messages API takes it after a user message or
+  tool results, and before a model message or last; Qwen3.8's chat template takes it only first.
+  A message the server refuses is its 400, as with an effort level (D46). It is never moved, nor
+  turned into a user message: that would change who said it.
+- An older svir cannot read a stored conversation that has the role. `Role` is
+  `#[non_exhaustive]`, so the variant itself breaks no code.
+
+Resolves #46.
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is
@@ -1316,6 +1369,7 @@ not sent either (D40). The exceptions are D21, and `strict: false` on the Respon
   each file is wrapped in `<file name="...">` tags with `"` in the name written as `&quot;`.
 - With images, content is an array: that one text part (if there is any text), then the images
   as data URLs, in the order given.
+- A system message is laid out as a user message of text (D72).
 - A tool result's content is the caller's string. svir does not wrap or serialize outcomes; a
   failed result (D37) has `error: ` before it.
 - Reasoning goes back only when the request asks for it, under the key it arrived with;
@@ -1352,8 +1406,11 @@ in bytes, which never underestimates text, with each image counted as no more th
   arguments must be a JSON object, or empty, which is `{}`; anything else is `Unsupported`.
 - A tool message becomes a user message of `tool_result` blocks, the caller's string as
   `content`, and `is_error: true` for a failed result (D37), which the API has a field for.
+- A system message is a message of role `system` with its texts as blocks (D72).
 - Messages of one wire role in a row are joined into one, as a tool message and the user message
   after it are.
+- A cache mark is `cache_control: {type: "ephemeral"}`, with `ttl: "1h"` for the long lifetime, at
+  the top level or on a block; with one, `system` is a list of one `text` block (D71).
 - Tools are `{name, description, input_schema}`, with `strict` only when on (D66). A tool choice
   is `{type: "none"}`, `{type: "any"}` for a required call, or `{type: "tool", name}`; `auto` is
   not sent (D40).
@@ -1402,7 +1459,7 @@ in bytes, which never underestimates text, with each image counted as no more th
 - `input` is a list of items. A user message is a `message` item of role `user` whose content
   holds every part in the order given: text as `input_text`, a text file as `input_text` wrapped
   as in P12, an image as `input_image` with a data URL. Empty text is left out, and a message
-  that leaves nothing writes no item.
+  that leaves nothing writes no item. A system message is the same item with role `system` (D72).
 - A model message's parts go back in order, each an item of its own: text as a `message` item of
   role `assistant` with the text as its content, Responses reasoning as a `reasoning` item
   (D59), a tool call as a `function_call` item with its ID as `call_id` and its arguments as

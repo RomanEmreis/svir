@@ -4,8 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    Effort, Error, Image, Message, Part, Reasoning, ReasoningSource, Request, ResponseFormat, Role,
-    ToolCall, ToolResult,
+    Cache, Effort, Error, Image, Message, Part, Reasoning, ReasoningSource, Request,
+    ResponseFormat, Role, ToolCall, ToolResult,
     body::{At, Body},
     encode::{
         self, Choice, Measure, Segments, Settings, in_memory, media_type, not_for_model,
@@ -167,7 +167,11 @@ impl Encoder {
         let mut turns = Turns::default();
         for (index, message) in request.messages.iter().enumerate() {
             match message.role {
-                Role::User => user(index, message, &mut turns, &mut out, measure)?,
+                Role::User => input(USER, index, message, &mut turns, &mut out, measure)?,
+                Role::System => {
+                    encode::only_text(message)?;
+                    input(SYSTEM, index, message, &mut turns, &mut out, measure)?;
+                }
                 Role::Assistant => assistant(message, &mut turns, &mut out)?,
                 Role::Tool => tool(message, &mut turns, &mut out)?,
             }
@@ -217,25 +221,53 @@ fn head(request: &Request) -> Result<Head<'_>, Error> {
         Choice::Tool(name) => WireToolChoice::Tool { name },
     });
 
+    // The tools come before the prompt, so a mark on the prompt covers them too. Without a
+    // prompt, or with an empty one, which takes no mark, the last tool gets it.
+    let mark = request.cache_system.map(CacheControl::from);
+    let has_prompt = request
+        .system
+        .as_ref()
+        .is_some_and(|prompt| !prompt.is_empty());
+    let (on_prompt, on_tools) = if has_prompt {
+        (mark, None)
+    } else {
+        (None, mark)
+    };
+
+    let system = request.system.as_deref().map(|text| match on_prompt {
+        None => WireSystem::Text(text),
+        Some(cache_control) => WireSystem::Blocks([WireBlock::Text {
+            text,
+            cache_control,
+        }]),
+    });
+
+    let mut tools: Vec<_> = request
+        .tools
+        .iter()
+        .map(|tool| WireTool {
+            name: &tool.name,
+            description: &tool.description,
+            input_schema: &tool.input_schema,
+            strict: tool.strict,
+            cache_control: None,
+        })
+        .collect();
+    if let Some(last) = tools.last_mut() {
+        last.cache_control = on_tools;
+    }
+
     Ok(Head {
         model: &request.model,
         max_tokens,
         stream: true,
-        system: request.system.as_deref(),
+        cache_control: request.cache.map(CacheControl::from),
+        system,
         temperature: request.temperature,
         thinking,
         output_config: (effort.is_some() || format.is_some())
             .then_some(OutputConfig { effort, format }),
-        tools: request
-            .tools
-            .iter()
-            .map(|tool| WireTool {
-                name: &tool.name,
-                description: &tool.description,
-                input_schema: &tool.input_schema,
-                strict: tool.strict,
-            })
-            .collect(),
+        tools,
         tool_choice,
     })
 }
@@ -296,48 +328,68 @@ impl Turns {
 
 const USER: &str = "user";
 const ASSISTANT: &str = "assistant";
+const SYSTEM: &str = "system";
 
-/// A user message, the one at `index`: its parts as blocks, in order.
-fn user(
+/// The parts of a message with their indexes, and its cache mark at the last of them that can
+/// carry one: the API takes none on thinking, and empty text writes no block.
+fn marked_parts(message: &Message) -> impl Iterator<Item = (usize, &Part, Option<Cache>)> {
+    let last = message.parts.iter().rposition(|part| match part {
+        Part::Text(text) => !text.is_empty(),
+        Part::Reasoning(_) => false,
+        _ => true,
+    });
+
+    message.parts.iter().enumerate().map(move |(index, part)| {
+        let mark = message.cache.filter(|_| last == Some(index));
+
+        (index, part, mark)
+    })
+}
+
+/// A user or system message, the one at `index`: its parts as blocks, in order.
+fn input(
+    role: &'static str,
     index: usize,
     message: &Message,
     turns: &mut Turns,
     out: &mut Segments,
     measure: &mut Measure<'_>,
 ) -> Result<(), Error> {
-    for (part, piece) in message.parts.iter().enumerate() {
+    for (part, piece, mark) in marked_parts(message) {
         let at = At {
             message: index,
             part,
         };
         match piece {
             // The API takes no empty text block.
-            Part::Text(text) if text.is_empty() => {}
+            Part::Text(text) if text.is_empty() => continue,
             Part::Text(text) => {
-                turns.block(USER, out);
+                turns.block(role, out);
                 text_block(text, out);
             }
             Part::File(file) => {
-                turns.block(USER, out);
+                turns.block(role, out);
                 out.raw(br#"{"type":"text","text":""#);
                 out.file(file, at, measure)?;
-                out.raw(br#""}"#);
+                out.raw(b"\"");
             }
             Part::Image(image) => {
-                turns.block(USER, out);
+                turns.block(role, out);
                 image_block(image, at, out, measure)?;
             }
             _ => return Err(not_for_user()),
         }
+        end_block(mark, out)?;
     }
+
     Ok(())
 }
 
 /// A model message, as it came: text, thinking blocks, and tool calls, in order.
 fn assistant(message: &Message, turns: &mut Turns, out: &mut Segments) -> Result<(), Error> {
-    for part in &message.parts {
+    for (_, part, mark) in marked_parts(message) {
         match part {
-            Part::Text(text) if text.is_empty() => {}
+            Part::Text(text) if text.is_empty() => continue,
             Part::Text(text) => {
                 turns.block(ASSISTANT, out);
                 text_block(text, out);
@@ -345,47 +397,62 @@ fn assistant(message: &Message, turns: &mut Turns, out: &mut Segments) -> Result
             Part::Reasoning(reasoning) => {
                 // Only the API's own blocks go back to it; other reasoning carries no signature
                 // it would take (D54).
-                if matches!(
+                if !matches!(
                     reasoning.source,
                     ReasoningSource::Thinking | ReasoningSource::RedactedThinking
                 ) {
-                    turns.block(ASSISTANT, out);
-                    reasoning_block(reasoning, out);
+                    continue;
                 }
+                turns.block(ASSISTANT, out);
+                reasoning_block(reasoning, out);
             }
             Part::ToolCall(call) => {
-                let input = input(call)?;
+                let arguments = arguments(call)?;
                 turns.block(ASSISTANT, out);
                 out.raw(br#"{"type":"tool_use","id":"#);
                 out.string(&call.id);
                 out.raw(br#","name":"#);
                 out.string(&call.name);
                 out.raw(br#","input":"#);
-                out.raw(input.as_bytes());
-                out.raw(b"}");
+                out.raw(arguments.as_bytes());
             }
             _ => return Err(not_for_model()),
         }
+        end_block(mark, out)?;
     }
+
     Ok(())
 }
 
 /// A tool message: a user message of tool results.
 fn tool(message: &Message, turns: &mut Turns, out: &mut Segments) -> Result<(), Error> {
-    for part in &message.parts {
+    for (_, part, mark) in marked_parts(message) {
         let Part::ToolResult(result) = part else {
             return Err(not_for_tool());
         };
         turns.block(USER, out);
         result_block(result, out);
+        end_block(mark, out)?;
     }
+
+    Ok(())
+}
+
+/// Ends the block being written, with the cache mark if it has one. Every block below is left
+/// open for it.
+fn end_block(mark: Option<Cache>, out: &mut Segments) -> Result<(), Error> {
+    if let Some(cache) = mark {
+        out.raw(br#","cache_control":"#);
+        out.json(&CacheControl::from(cache))?;
+    }
+    out.raw(b"}");
+
     Ok(())
 }
 
 fn text_block(text: &str, out: &mut Segments) {
     out.raw(br#"{"type":"text","text":"#);
     out.string(text);
-    out.raw(b"}");
 }
 
 fn image_block(
@@ -400,7 +467,7 @@ fn image_block(
     out.string(media_type);
     out.raw(br#","data":""#);
     out.image(&image.source, at, measure)?;
-    out.raw(br#""}}"#);
+    out.raw(br#""}"#);
 
     Ok(())
 }
@@ -418,7 +485,6 @@ fn reasoning_block(reasoning: &Reasoning, out: &mut Segments) {
         out.raw(br#","signature":"#);
         out.string(signature);
     }
-    out.raw(b"}");
 }
 
 fn result_block(result: &ToolResult, out: &mut Segments) {
@@ -429,11 +495,10 @@ fn result_block(result: &ToolResult, out: &mut Segments) {
     if result.is_error {
         out.raw(br#","is_error":true"#);
     }
-    out.raw(b"}");
 }
 
 /// A call's arguments as its input: a JSON object, written as it came, or `{}` for none.
-fn input(call: &ToolCall) -> Result<&str, Error> {
+fn arguments(call: &ToolCall) -> Result<&str, Error> {
     let arguments = call.arguments.trim();
     if arguments.is_empty() {
         return Ok("{}");
@@ -453,7 +518,9 @@ struct Head<'a> {
     max_tokens: u64,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<&'a str>,
+    cache_control: Option<CacheControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<WireSystem<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -464,6 +531,45 @@ struct Head<'a> {
     tools: Vec<WireTool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<WireToolChoice<'a>>,
+}
+
+/// A cache mark: the prompt is cached up to the end of what carries it (D71).
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum CacheControl {
+    Ephemeral {
+        /// Left out for the API's default, 5 minutes.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ttl: Option<&'static str>,
+    },
+}
+
+impl From<Cache> for CacheControl {
+    fn from(cache: Cache) -> Self {
+        let ttl = match cache {
+            Cache::Short => None,
+            Cache::Long => Some("1h"),
+        };
+
+        Self::Ephemeral { ttl }
+    }
+}
+
+/// The system prompt: a string, or a block when it carries a cache mark.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireSystem<'a> {
+    Text(&'a str),
+    Blocks([WireBlock<'a>; 1]),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireBlock<'a> {
+    Text {
+        text: &'a str,
+        cache_control: CacheControl,
+    },
 }
 
 #[derive(Serialize)]
@@ -494,6 +600,8 @@ struct WireTool<'a> {
     input_schema: &'a Value,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     strict: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<CacheControl>,
 }
 
 #[derive(Serialize)]

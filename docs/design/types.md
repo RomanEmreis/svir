@@ -10,6 +10,9 @@ fields for reading. The doc comments in `src/` are the reference; this is the su
 
 - A **request** has a model, an optional system prompt, messages, tools, and parameters. The
   system prompt is a field, not a message: each adapter puts it where its API expects it.
+- A **cache mark** (`Cache::Short` or `Cache::Long`), on the request, on its system prompt, or on
+  a message, asks the Messages API to cache the prompt up to there. The other APIs cache on their
+  own, and get nothing for it (D71).
 - A **tool choice** lets the model decide (the default), forbids a tool call, or requires one, of
   any tool offered or of one by name. A **response format** asks for text (the default), JSON,
   or JSON matching a `Schema`: a name, a JSON Schema, and whether the server must keep to it
@@ -21,8 +24,9 @@ fields for reading. The doc comments in `src/` are the reference; this is the su
 
 ## Messages and parts
 
-- A **message** has a role (`User`, `Assistant`, `Tool`; no system role) and parts in order:
-  text, image, text file, reasoning and tool calls (assistant), and a tool result (tool role).
+- A **message** has a role (`User`, `Assistant`, `Tool`, or `System` for an instruction given
+  inside the conversation, D72) and parts in order: text, image, text file, reasoning and tool
+  calls (assistant), and a tool result (tool role). A system message carries text alone.
   Which parts a role may carry is checked when the request is encoded. A `Completion` converts
   into an assistant message with its reasoning, text, and calls.
 - An **attachment** (`Image`, `TextFile`) has a `Source`: a path, read while the body streams

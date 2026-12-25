@@ -10,13 +10,13 @@ on an open decision lists it in `open`.
 | Directory | Covers | Status |
 | --- | --- | --- |
 | `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 88 cases, run by `tests/conformance_decoder.rs` |
-| `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 48 cases, run by `tests/conformance_encoder.rs` |
+| `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 51 cases, run by `tests/conformance_encoder.rs` |
 | `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 82 cases, run by `tests/conformance_transport.rs` |
 | `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 39 cases, run by `tests/conformance_decoder.rs` |
-| `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 32 cases, run by `tests/conformance_encoder.rs` |
+| `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 35 cases, run by `tests/conformance_encoder.rs` |
 | `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the request ID, the model listing | 8 cases, run by `tests/conformance_transport.rs` |
 | `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 43 cases, run by `tests/conformance_decoder.rs` |
-| `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, admission | 33 cases, run by `tests/conformance_encoder.rs` |
+| `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, cache marks, system messages, admission | 49 cases, run by `tests/conformance_encoder.rs` |
 | `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping and retry hints, errors inside the stream, the request ID, the paged model listing | 13 cases, run by `tests/conformance_transport.rs` |
 
 The directories without a prefix are OpenAI-compatible Chat Completions; `responses/` holds the
@@ -168,7 +168,10 @@ A tool's `strict` is present only when true.
 `tool_choice` is `auto`, `none`, `required`, or `{"tool": name}`. `response_format` is `text`,
 `json`, or `{"schema": {"name": ..., "schema": ..., "strict": true}}`, where `strict` is present
 only when true. Both are the serde form of svir's `ToolChoice` and `ResponseFormat`;
-`tests/serde_contract.rs` keeps them equal. `role` is `system`, `user`, `assistant`, or `tool`.
+`tests/serde_contract.rs` keeps them equal. `role` is `system`, `user`, `assistant`, or `tool`. A
+`system` entry that comes first is the system prompt; a later one is a system message (D72).
+`cache` and `cache_system`, beside `model`, and `cache` on a message, are cache marks, `short` or
+`long` (D71).
 Parts:
 
 | Part | Where | Meaning |
@@ -205,7 +208,7 @@ Running a case:
 4. For `attachment`: building the body fails, or its stream fails instead of completing with
    bytes that disagree with the declared length or are not UTF-8 where text is required. The
    error names the attachment by `part`: the index of its message among the request's messages,
-   a `system` entry not counted, and its index among that message's parts, both from 0. It is
+   the system prompt's entry not counted, and its index among that message's parts, both from 0. It is
    the attachment's place in the request, whatever order the body writes attachments in.
 5. For `unsupported`: building the body fails, before any byte is sent. The request asks for
    something the body cannot carry, such as a call of a tool it does not offer.

@@ -5,7 +5,7 @@ use bytes::Bytes;
 use serde::Serialize;
 
 use crate::{
-    Effort, Error, ErrorKind, Image, Request, Source, TextFile, ToolChoice,
+    Effort, Error, ErrorKind, Image, Message, Part, Request, Source, TextFile, ToolChoice,
     body::{
         At, Body, Encoding, Segment, attachment,
         escape::{escape_into, escaped_len},
@@ -243,6 +243,19 @@ pub(crate) fn not_for_user() -> Error {
 /// A part a model message cannot carry.
 pub(crate) fn not_for_model() -> Error {
     unsupported("a model message carries text, reasoning, and tool calls")
+}
+
+/// Fails unless a system message carries text alone.
+pub(crate) fn only_text(message: &Message) -> Result<(), Error> {
+    if message
+        .parts
+        .iter()
+        .all(|part| matches!(part, Part::Text(_)))
+    {
+        return Ok(());
+    }
+
+    Err(unsupported("a system message carries only text"))
 }
 
 /// A part a tool message cannot carry.

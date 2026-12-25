@@ -1,0 +1,85 @@
+{
+  "description": "The API takes no mark on thinking: it goes on the last block before it (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "text": "Hello."
+          },
+          {
+            "reasoning": {
+              "source": "thinking",
+              "text": "hm",
+              "signature": "sig"
+            }
+          }
+        ],
+        "cache": "short"
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello.",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            },
+            {
+              "type": "thinking",
+              "thinking": "hm",
+              "signature": "sig"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use svir::prelude::*;
-use svir::{ReasoningSource, Timing, ToolCallDelta};
+use svir::{Cache, ReasoningSource, Timing, ToolCallDelta};
 
 fn outcomes(dir: &Path) -> Vec<(String, Value)> {
     let mut found = Vec::new();
@@ -129,6 +129,31 @@ fn a_request_serializes_as_documented() {
             ],
             "max_tokens": 16,
             "reasoning": "xhigh"
+        })
+    );
+    let back: Request = serde_json::from_value(value).unwrap();
+    assert_eq!(back, request);
+}
+
+#[test]
+fn cache_marks_and_a_system_message_serialize_as_documented() {
+    let request = Request::new("m")
+        .cache(Cache::Short)
+        .cache_system(Cache::Long)
+        .message(Message::user("hi").cache(Cache::Short))
+        .message(Message::system("Answer in French."));
+
+    let value = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "model": "m",
+            "messages": [
+                {"role": "user", "parts": [{"text": "hi"}], "cache": "short"},
+                {"role": "system", "parts": [{"text": "Answer in French."}]}
+            ],
+            "cache": "short",
+            "cache_system": "long"
         })
     );
     let back: Request = serde_json::from_value(value).unwrap();
