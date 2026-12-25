@@ -1,6 +1,6 @@
 [package]
 name = "svir"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 rust-version = "1.85"
 description = "A small, composable SDK for talking to large language models"
@@ -60,6 +60,10 @@ required-features = ["testing"]
 
 [[test]]
 name = "conformance_transport"
+required-features = ["testing"]
+
+[[test]]
+name = "lean_retry"
 required-features = ["testing"]
 
 [[test]]

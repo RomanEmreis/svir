@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use super::wire::FUNCTION_TYPE;
 use crate::{
-    Error, Image, Message, Part, ReasoningSource, Request, ResponseFormat, Role, TextFile,
+    Error, Image, LeftOut, Message, Part, ReasoningSource, Request, ResponseFormat, Role, TextFile,
     ToolCall,
     body::{At, Body},
     encode::{
@@ -39,7 +39,7 @@ use crate::{body::Encoding, encode::Attachment};
 /// ```
 #[derive(Debug, Clone)]
 pub struct Encoder {
-    lean: bool,
+    left_out: LeftOut,
     include_usage: bool,
     settings: Settings,
 }
@@ -55,7 +55,7 @@ impl Encoder {
     /// for, no context size, the default block size.
     pub fn new() -> Self {
         Self {
-            lean: false,
+            left_out: LeftOut::default(),
             include_usage: false,
             settings: Settings::default(),
         }
@@ -75,7 +75,15 @@ impl Encoder {
     /// # Ok::<(), svir::Error>(())
     /// ```
     pub fn lean(mut self, lean: bool) -> Self {
-        self.lean = lean;
+        self.left_out.reasoning = lean;
+        self.left_out.usage = lean;
+        self
+    }
+
+    /// Leaves out these of the optional fields, and only these.
+    #[cfg(feature = "client")]
+    pub(crate) fn leave_out(mut self, left_out: LeftOut) -> Self {
+        self.left_out = left_out;
         self
     }
 
@@ -211,6 +219,9 @@ impl Encoder {
         measure: &mut Measure<'_>,
     ) -> Result<Body, Error> {
         let mut out = Segments::default();
+        let effort = request.reasoning.filter(|_| !self.left_out.reasoning);
+        let asks_usage =
+            !self.left_out.usage && request.include_usage.unwrap_or(self.include_usage);
 
         // `{"model":...,"stream":true` -- the object, left open for `messages`.
         out.open_object(&Head {
@@ -218,11 +229,10 @@ impl Encoder {
             stream: true,
             max_tokens: request.max_tokens,
             temperature: request.temperature,
-            reasoning_effort: request.reasoning.filter(|_| !self.lean).map(effort_name),
-            stream_options: (!self.lean && request.include_usage.unwrap_or(self.include_usage))
-                .then_some(StreamOptions {
-                    include_usage: true,
-                }),
+            reasoning_effort: effort.map(effort_name),
+            stream_options: asks_usage.then_some(StreamOptions {
+                include_usage: true,
+            }),
             tools: request
                 .tools
                 .iter()

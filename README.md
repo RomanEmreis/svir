@@ -3,7 +3,7 @@
 A small, composable Rust SDK for talking to large language models: the wire protocol between your
 application and a model server, and nothing it does not need.
 
-[![latest](https://img.shields.io/badge/latest-0.2.4-blue)](https://crates.io/crates/svir)
+[![latest](https://img.shields.io/badge/latest-0.2.5-blue)](https://crates.io/crates/svir)
 [![rustc](https://img.shields.io/badge/rustc-1.85+-964B00)](https://releases.rs/docs/1.85.0/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-violet.svg)](#license)
 [![CI](https://github.com/RomanEmreis/svir/actions/workflows/rust.yml/badge.svg)](https://github.com/RomanEmreis/svir/actions/workflows/rust.yml)
@@ -18,7 +18,7 @@ application and a model server, and nothing it does not need.
 
 ```toml
 [dependencies]
-svir = "0.2.4"
+svir = "0.2.5"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -87,9 +87,9 @@ Anthropic Messages API.
 - **Transport**: HTTP, and HTTPS through rustls with ring or aws-lc-rs, with optional Bearer
   authentication and headers of the caller's own, typed status mapping, timeouts, and
   cancellation by drop.
-- **Compatibility**: a server that rejects optional fields such as `reasoning_effort` is detected
-  once and remembered, unless the caller turns that retry off. What the answer must meet, a tool
-  choice or a response format, is never dropped.
+- **Compatibility**: an optional field a model refuses, such as a level of `reasoning_effort`, is
+  detected once and left out for that model, unless the caller turns that retry off, and the
+  answer says so. What the answer must meet, a tool choice or a response format, is never dropped.
 
 On top of that core, opt-in:
 

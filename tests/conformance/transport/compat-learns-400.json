@@ -1,5 +1,5 @@
 {
-  "description": "A 400 to a request with optional fields: one lean retry, remembered for later requests.",
+  "description": "A 400 to a request with optional fields: the request goes again without the effort, usage still asked for. The level is remembered for the model, and the answers say it was left out (D69, D70).",
   "config": {"base_url": "{server}/v1"},
   "server": [
     {
@@ -27,7 +27,12 @@
         "messages": [{"role": "user", "parts": [{"text": "hi"}]}]
       },
       "expect": {
-        "completion": {"finish": "stop", "text": "42", "usage": {"input": 24, "output": 3, "total": 27}}
+        "completion": {
+          "finish": "stop",
+          "text": "42",
+          "usage": {"input": 24, "output": 3, "total": 27},
+          "left_out": {"reasoning": true}
+        }
       }
     },
     {
@@ -38,7 +43,12 @@
         "messages": [{"role": "user", "parts": [{"text": "hi"}]}]
       },
       "expect": {
-        "completion": {"finish": "stop", "text": "42", "usage": {"input": 24, "output": 3, "total": 27}}
+        "completion": {
+          "finish": "stop",
+          "text": "42",
+          "usage": {"input": 24, "output": 3, "total": 27},
+          "left_out": {"reasoning": true}
+        }
       }
     }
   ],
@@ -46,19 +56,19 @@
     {
       "method": "POST",
       "path": "/v1/chat/completions",
-      "body_includes": {"reasoning_effort": "low", "stream_options": {"include_usage": true}}
+      "body_includes": {"model": "m", "reasoning_effort": "low", "stream_options": {"include_usage": true}}
     },
     {
       "method": "POST",
       "path": "/v1/chat/completions",
-      "body_includes": {"model": "m", "stream": true},
-      "body_excludes": ["reasoning_effort", "stream_options"]
+      "body_includes": {"model": "m", "stream_options": {"include_usage": true}},
+      "body_excludes": ["reasoning_effort"]
     },
     {
       "method": "POST",
       "path": "/v1/chat/completions",
-      "body_includes": {"model": "m", "stream": true},
-      "body_excludes": ["reasoning_effort", "stream_options"]
+      "body_includes": {"model": "m", "stream_options": {"include_usage": true}},
+      "body_excludes": ["reasoning_effort"]
     }
   ]
 }

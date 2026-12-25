@@ -16,7 +16,7 @@ use futures_core::Stream;
 use tokio::time::{Instant, Sleep};
 
 use crate::{
-    Completion, Error, ErrorKind, Event, anthropic,
+    Completion, Error, ErrorKind, Event, LeftOut, anthropic,
     http::{Backend, Hyper},
     openai::{self, chat::truncated},
 };
@@ -62,6 +62,7 @@ pub struct RawStream<B: Backend = Hyper> {
     idle: Option<Idle>,
     /// The provider's ID of the response.
     request_id: Option<Box<str>>,
+    left_out: LeftOut,
 }
 
 /// The idle timeout of a stream: how long silence may last, and the timer counting it.
@@ -71,11 +72,17 @@ struct Idle {
 }
 
 impl<B: Backend> RawStream<B> {
-    pub(crate) fn new(body: B::Body, idle: Option<Duration>, request_id: Option<Box<str>>) -> Self {
+    pub(crate) fn new(
+        body: B::Body,
+        idle: Option<Duration>,
+        request_id: Option<Box<str>>,
+        left_out: LeftOut,
+    ) -> Self {
         let mut stream = Self {
             body: Some(body),
             idle: None,
             request_id,
+            left_out,
         };
         if let Some(limit) = idle {
             stream.tighten_idle(limit);
@@ -96,6 +103,12 @@ impl<B: Backend> RawStream<B> {
     /// carries it too. See [`Error::request_id`](crate::Error::request_id).
     pub fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
+    }
+
+    /// Returns the optional fields the request set and the client did not send, because the
+    /// model refused them.
+    pub fn left_out(&self) -> LeftOut {
+        self.left_out
     }
 
     /// `error`, naming the response it came with (D65).
@@ -177,6 +190,7 @@ pub struct EventStream<B: Backend = Hyper> {
     bytes: Option<RawStream<B>>,
     /// The provider's ID of the response, kept after the bytes are dropped.
     request_id: Option<Box<str>>,
+    left_out: LeftOut,
     decoder: Option<Decoding>,
     queue: VecDeque<Result<Event, Error>>,
     /// Fires if nothing of the answer has arrived by then.
@@ -190,6 +204,7 @@ impl<B: Backend> EventStream<B> {
     pub(crate) fn new(bytes: RawStream<B>, decoder: Decoding) -> Self {
         Self {
             request_id: bytes.request_id.clone(),
+            left_out: bytes.left_out,
             bytes: Some(bytes),
             decoder: Some(decoder),
             queue: VecDeque::new(),
@@ -214,6 +229,26 @@ impl<B: Backend> EventStream<B> {
     /// ```
     pub fn request_id(&self) -> Option<&str> {
         self.request_id.as_deref()
+    }
+
+    /// Returns the optional fields the request set and the client did not send, because the
+    /// model refused them: known before the first event. The completion carries it too.
+    ///
+    /// ```no_run
+    /// use svir::prelude::*;
+    ///
+    /// # async fn run(client: Client) -> Result<(), svir::Error> {
+    /// let request = Request::new("qwen3-27b").reasoning(Effort::Max).user("Plan the migration.");
+    ///
+    /// let stream = client.stream(&request).await?;
+    /// if stream.left_out().reasoning {
+    ///     println!("the model takes no such effort, and reasons as it does by default");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn left_out(&self) -> LeftOut {
+        self.left_out
     }
 
     /// Returns the next event, or `None` when the stream is over: after
@@ -333,12 +368,14 @@ impl<B: Backend> EventStream<B> {
 
     /// Hands out one item, closing the stream if it is the last.
     fn deliver(&mut self, item: Result<Event, Error>) -> Poll<Option<Result<Event, Error>>> {
-        // The answer, and the failure that ends it, name the response they came with.
+        // The answer, and the failure that ends it, name the response they came with. The answer
+        // also says what its request went without.
         let item = match item {
             Ok(Event::Completed(mut done)) => {
                 if done.request_id.is_none() {
                     done.request_id = self.request_id.as_deref().map(String::from);
                 }
+                done.left_out = self.left_out;
                 Ok(Event::Completed(done))
             }
             Err(error) => Err(error.or_request_id(self.request_id.as_deref())),

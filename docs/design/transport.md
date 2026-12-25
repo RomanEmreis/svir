@@ -67,19 +67,27 @@ Model listing returns what `GET /v1/models` reports, `id` and optional `name`, w
 
 ## Compatibility
 
-Some fields are widely but not universally supported: `reasoning_effort` and
-`stream_options`. A strict server may reject the whole request with 400 or 422. The first such
-rejection of a request that carried optional fields triggers one retry without them. If the retry
-succeeds, the server is remembered as strict and later requests omit those fields from the first
-attempt. If the retry fails too, the original error is reported. The memory lives in a
-cheap-to-clone handle shared by every request to that server. A 400/422 means nothing was
-generated, so this retry is safe. A 400 or 422 that is a context overflow, or a prompt the
-content filter blocked, is not about those fields and is reported without the retry (D26, D36).
-`ClientBuilder::lean_retry(false)` turns the retry off: the rejection is reported, and nothing
-is learned (D48). The Messages and Responses APIs have no such retry: their encoders write only
-what the request set (D50, D57).
+Some fields are widely but not universally supported: `reasoning_effort`, or some of its levels,
+and `stream_options`. A server that does not take one may reject the whole request with 400 or 422.
+Nothing was generated then, so the request is sent again, giving up one field at a time (D69):
+
+1. as the request set it, but for what its model is known to refuse;
+2. without the effort;
+3. without `stream_options` too.
+
+The attempt that is answered shows what was refused, the field given up last. It is remembered for
+the model, the effort by its level, and left out of later requests from the first attempt. The
+memory lives in the handle every clone of the client shares, for as long as it lives, and holds up
+to 256 refusals. If no attempt is answered, the first error is reported and nothing is learned. A
+400 or 422 that is a context overflow, or a prompt the content filter blocked, is not about those
+fields and is reported without another attempt (D26, D36).
+
+`left_out`, on the streams and the completion, says which fields the request set and the client did
+not send (D70). `ClientBuilder::lean_retry(false)` turns the attempts off: the rejection is
+reported, and nothing is learned (D48). The Messages and Responses APIs have no such retry: their
+encoders write only what the request set (D50, D57).
 
 A tool choice and a response format are not optional in this sense: the answer must meet them.
-The retry keeps them, a server learned to be strict still gets them, and a request that carries
+Every attempt keeps them, and so does every later request, and a request that carries
 them and no optional field is not retried. A server that does not take them fails the request
 (D40).

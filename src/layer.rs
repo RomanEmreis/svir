@@ -351,8 +351,8 @@ impl<B: Backend> Layer<B> for Timeout {
 
 /// Reports each call through `tracing` (feature `tracing`): the model and the number of messages
 /// going in; how long the response took to start, the provider's request ID, how the answer
-/// finished, its token counts, and any failure coming back. It never records text, reasoning,
-/// tool arguments, or the server's messages.
+/// finished, its token counts, the optional fields its request went without, and any failure
+/// coming back. It never records text, reasoning, tool arguments, or the server's messages.
 ///
 /// A call is reported at `debug` as it starts, a complete answer at `info`, and a failure at
 /// `warn`.
@@ -404,6 +404,7 @@ impl<B: Backend> Layer<B> for Trace {
                 request_id = done.request_id.as_deref(),
                 input_tokens = done.usage.map(|usage| usage.input),
                 output_tokens = done.usage.map(|usage| usage.output),
+                left_out = (!done.left_out.is_empty()).then(|| tracing::field::debug(done.left_out)),
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "answer complete"
             ),

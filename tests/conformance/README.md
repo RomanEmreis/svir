@@ -11,7 +11,7 @@ on an open decision lists it in `open`.
 | --- | --- | --- |
 | `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 88 cases, run by `tests/conformance_decoder.rs` |
 | `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 48 cases, run by `tests/conformance_encoder.rs` |
-| `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 76 cases, run by `tests/conformance_transport.rs` |
+| `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 82 cases, run by `tests/conformance_transport.rs` |
 | `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 39 cases, run by `tests/conformance_decoder.rs` |
 | `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 32 cases, run by `tests/conformance_encoder.rs` |
 | `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the request ID, the model listing | 8 cases, run by `tests/conformance_transport.rs` |
@@ -80,6 +80,7 @@ A completion:
 | `parts` | The answer in wire order (D51): `{"text": ...}`, `{"reasoning": {...}}`, and `{"tool_call": {...}}`, as in the request notation, each text block its own part. Chat Completions leaves it empty. Default `[]`. |
 | `usage` | `{"input": n, "output": n}` plus `total`, `reasoning`, `cache_read`, and `cache_write` when the server reported them. Default `null`. |
 | `request_id` | The provider's ID of the response, from its headers; transport cases only. Present only when one arrived. |
+| `left_out` | The optional fields the request set and the client did not send (D70): `{"reasoning": true, "usage": true}`, each present only when left out; transport cases only. Absent when everything was sent. |
 
 Fields are compared exactly after defaults are filled in. This notation is the serde form of
 svir's `Completion`, and error kinds are the serde form of `ErrorKind`; `tests/serde_contract.rs`
@@ -220,7 +221,7 @@ A scripted HTTP server on loopback plays the model server.
 | Field | Meaning |
 | --- | --- |
 | `description` | What the case is about. Required. |
-| `config` | `base_url` (a string, or a list to run the case once per value), `api_key`, `headers` (`name -> value`, added to every request), `timeout_ms`, `allow_http`, `lean_retry` (`false` turns the retry without optional fields off). `{server}` stands for the scripted server's origin, such as `http://127.0.0.1:52811`. |
+| `config` | `base_url` (a string, or a list to run the case once per value), `api_key`, `headers` (`name -> value`, added to every request), `timeout_ms`, `allow_http`, `lean_retry` (`false` turns the retries without optional fields off). `{server}` stands for the scripted server's origin, such as `http://127.0.0.1:52811`. |
 | `expect_config` | `"accepted"` or `"rejected"`: only construct the transport from `config`. No server, no calls. |
 | `server` | Replies, in order, one per HTTP request the server receives. |
 | `calls` | Calls made in order on one transport instance. |

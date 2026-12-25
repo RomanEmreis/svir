@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.2.5
+
+### Added
+
+* **What an answer went without**: `Completion::left_out`,
+  `EventStream::left_out()`, and `RawStream::left_out()` say which optional
+  fields the request set and the client did not send, the effort or the asking
+  for usage, because the model refused them. Absent from the serde form when
+  everything was sent; the `Trace` layer records it (D70).
+
+### Changed
+
+* **One refused effort no longer turns the optional fields off for every model
+  and level.** A 400 or 422 to a Chat Completions request is retried without the
+  effort first, and without `stream_options` only if that is refused too. What
+  was refused is remembered for that model, the effort by its level. A request
+  rejected for another reason is sent up to three times, where it was two
+  (D69). `lean_retry(false)` turns this off, as before.
+
 ## 0.2.4
 
 ### Added
