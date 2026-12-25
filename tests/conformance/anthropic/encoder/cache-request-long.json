@@ -1,0 +1,40 @@
+{
+  "description": "The long lifetime is an hour (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "cache": "long",
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "cache_control": {
+        "type": "ephemeral",
+        "ttl": "1h"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

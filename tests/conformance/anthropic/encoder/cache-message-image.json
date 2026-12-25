@@ -1,0 +1,52 @@
+{
+  "description": "An image carries the mark; the empty text after it writes no block (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "image": "p.png"
+          },
+          {
+            "text": ""
+          }
+        ],
+        "cache": "short"
+      }
+    ]
+  },
+  "attachments": {
+    "p.png": {
+      "media_type": "image/png",
+      "hex": "010203"
+    }
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "AQID"
+              },
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

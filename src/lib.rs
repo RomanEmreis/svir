@@ -96,7 +96,7 @@ pub use stream::{EventStream, RawStream};
 pub use decode::{Limits, Mode, Think};
 pub use error::{Error, ErrorKind, Result};
 pub use message::{Image, Message, Part, Role, Source, TextFile, ToolResult};
-pub use request::{Effort, Request, ResponseFormat, Schema};
+pub use request::{Cache, Effort, Request, ResponseFormat, Schema};
 pub use response::{
     Completion, Event, FinishReason, LeftOut, Reasoning, ReasoningSource, Timing, ToolCallDelta,
     Usage,

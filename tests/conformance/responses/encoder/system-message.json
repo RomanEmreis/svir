@@ -1,0 +1,111 @@
+{
+  "description": "A system message is a message item of role system where the caller put it (D72).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Be brief."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Answer in French."
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "text": "Bonjour."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Now in German."
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "store": false,
+      "instructions": "Be brief.",
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "system",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Answer in French."
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "assistant",
+          "content": "Bonjour."
+        },
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        },
+        {
+          "type": "message",
+          "role": "system",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Now in German."
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

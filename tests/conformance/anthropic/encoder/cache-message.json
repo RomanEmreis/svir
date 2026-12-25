@@ -1,0 +1,59 @@
+{
+  "description": "A message's mark is on its last block, inside the turn it is joined into (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "the book"
+          },
+          {
+            "text": "the notes"
+          }
+        ],
+        "cache": "long"
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Who is the narrator?"
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "the book"
+            },
+            {
+              "type": "text",
+              "text": "the notes",
+              "cache_control": {
+                "type": "ephemeral",
+                "ttl": "1h"
+              }
+            },
+            {
+              "type": "text",
+              "text": "Who is the narrator?"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

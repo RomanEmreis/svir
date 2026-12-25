@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::json;
+use svir::Cache;
 use svir::layer::Timeout;
 use svir::prelude::*;
 
@@ -143,6 +144,54 @@ async fn a_conversation_keeps_its_history() {
     let answer = client.complete(&second).await.unwrap();
 
     assert!(said(&answer, "osprey"), "{:?}", answer.text);
+}
+
+#[tokio::test]
+#[ignore = "needs a model server"]
+async fn a_system_message_is_taken_or_refused() {
+    let client = client();
+    let plain = request().user("Name a river of Russia.");
+    let instructed = plain
+        .clone()
+        .message(Message::system("Name one that flows into the White Sea."));
+
+    let without = client.complete(plain).await.unwrap();
+
+    // Sent where it stands (D72): the server takes it there, or rejects it, as a chat template
+    // that wants it first does. A model may miss an instruction; the prompt's length tells.
+    match client.complete(instructed).await {
+        Ok(with) => {
+            let input = |answer: &Completion| answer.usage.unwrap().input;
+            assert!(input(&with) > input(&without), "{:?}", with.usage);
+        }
+        Err(error) => {
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{error:?}");
+            assert_eq!(error.status(), Some(400));
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a model server"]
+async fn a_cached_prompt_is_read_back() {
+    // The other APIs cache as they see fit, and are not asked.
+    if !messages() {
+        return;
+    }
+
+    // Longer than the least any model caches, 4096 tokens.
+    let rules = "The river flows from the lake to the sea. ".repeat(600);
+    let request = request()
+        .system(rules)
+        .cache_system(Cache::Short)
+        .user("Where does the river flow? Answer in one sentence.");
+
+    let client = client();
+    client.complete(&request).await.unwrap();
+    let again = client.complete(&request).await.unwrap();
+
+    let read = again.usage.and_then(|usage| usage.cache_read);
+    assert!(read.is_some_and(|tokens| tokens > 0), "{:?}", again.usage);
 }
 
 #[derive(Deserialize)]

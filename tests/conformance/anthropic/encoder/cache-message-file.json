@@ -1,0 +1,45 @@
+{
+  "description": "A text file carries the mark (D71).",
+  "request": {
+    "model": "m",
+    "max_tokens": 16,
+    "messages": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "file": "a.txt"
+          }
+        ],
+        "cache": "short"
+      }
+    ]
+  },
+  "attachments": {
+    "a.txt": {
+      "name": "a.txt",
+      "text": "abc"
+    }
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "max_tokens": 16,
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "<file name=\"a.txt\">\nabc\n</file>",
+              "cache_control": {
+                "type": "ephemeral"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

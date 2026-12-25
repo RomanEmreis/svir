@@ -32,8 +32,9 @@ Upstream references: [Messages](https://platform.claude.com/docs/en/api/messages
 | --- | --- |
 | `model` | Required. |
 | `max_tokens` | Required. The most output tokens, thinking included. |
-| `messages` | Required. Turns of role `user` or `assistant`; consecutive turns of one role are combined into one. |
+| `messages` | Required. Turns of role `user` or `assistant`, and on newer models `system` (section 2.4); consecutive turns of one role are combined into one. |
 | `system` | The system prompt: a string, or an array of `text` blocks. |
+| `cache_control` | Caches the prompt up to its last block that can be cached (section 2.5). |
 | `stream` | `true` for the event stream. |
 | `temperature` | Rejected on `2026-10-21` (section 1). |
 | `tools` | `[{name, description, input_schema}]`, plus optional fields such as `strict`: `true` keeps the input of a call to the schema, which has to set `additionalProperties: false` on every object. |
@@ -75,6 +76,33 @@ blocks the current model cannot read.
   what is billed, nor the signature.
 - `effort` defaults to `high`, and to `medium` on Opus 5.5 and Haiku 5.5. `xhigh` exists from Opus
   4.7 on; there is no `minimal`.
+
+### 2.4 System messages in the conversation
+
+- `{role: "system", content}` in `messages`, a string or `text` blocks, applies from its place on.
+  Opus 4.8 and later, Sonnet 5.5 and later, Haiku 5.5, and the Fable line take it; Sonnet 5 does
+  not.
+- It has to follow a `user` turn, one of tool results included, and come last or before an
+  `assistant` turn. Anywhere else, first included, it is a 400. System messages in a row are
+  judged together.
+- The API takes the text as the operator's word, so text from outside does not belong in it.
+  Sonnet 5.5 and Haiku 5.5 may take one right after a tool result for an injection, and ignore it.
+
+### 2.5 Prompt caching
+
+- Nothing is cached unless asked. `cache_control: {type: "ephemeral"}` at the top level marks the
+  last block that can be cached, and moves on as the conversation grows; on a tool, a `system`
+  block, or a content block it marks that block. The prefix is the tools, then `system`, then
+  `messages`, up to the mark.
+- `ttl` is `"5m"`, the default, or `"1h"`, counted from the last use. Marks of an hour come before
+  those of 5 minutes, or the request is a 400.
+- At most four marks, the top-level one included; a fifth is a 400. A mark finds what an earlier
+  request wrote at most 20 blocks before it.
+- `thinking` blocks and empty text take no mark.
+- A prompt under the model's minimum, 512 to 4096 tokens, is not cached, with no error: both
+  counts of the usage (section 3) are 0.
+- Amazon Bedrock's older endpoint (`bedrock-runtime`) answers the top-level field with 400, and
+  takes the marks on blocks.
 
 ## 3. Response stream
 
@@ -206,6 +234,15 @@ Observed on 2026-11-26 at `/v1/messages`, serving `thinkingmachines/inkling-2-mi
   one `text` block, with `end_turn`. `tool_choice` and `output_config.format` change nothing.
   Chat Completions on the same server sends the same text as `content`, with no `tool_calls` and
   a `stop` finish.
+
+Observed on 2026-12-25, LM Studio 0.4.26+4, serving `qwen/qwen3.8-27b`:
+
+- `cache_control` is taken without an error, at the top level and on a block. The server caches on
+  its own, and `cache_read_input_tokens` counts what it read.
+- A `system` message inside `messages` reaches the model, joined with the system prompt
+  (wire-protocol 2.2).
+- Through `tests/live.rs` with `SVIR_API=anthropic`, 14 of 16 tests pass. The two that fail ask for
+  a tool by name and for a schema, as above.
 
 `anthropic/decoder/lmstudio.sse` is an inkling-2-mini answer, and `lmstudio-tools.sse` a Qwen3.8
 call.

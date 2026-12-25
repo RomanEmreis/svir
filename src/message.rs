@@ -5,16 +5,18 @@ use std::path::{Path, PathBuf};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
-use crate::{Completion, Reasoning, ToolCall};
+use crate::{Cache, Completion, Reasoning, ToolCall};
 
 /// Who a message is from.
 ///
-/// There is no system role: the system prompt is [`Request::system`](crate::Request::system),
-/// placed where each API expects it.
+/// The system prompt is not a message but [`Request::system`](crate::Request::system), placed
+/// where each API expects it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Role {
+    /// The application, instructing the model from this point of the conversation on.
+    System,
     /// The person or the application asking.
     User,
     /// The model.
@@ -25,8 +27,8 @@ pub enum Role {
 
 /// One turn of a conversation: a role, and its parts in order.
 ///
-/// Built with [`Message::user`], [`Message::assistant`], or [`Message::tool_result`], and
-/// [`with`](Self::with) for more parts; a [`Completion`] becomes the model's message with
+/// Built with [`Message::user`], [`Message::assistant`], [`Message::system`], or
+/// [`Message::tool_result`], and [`with`](Self::with) for more parts; a [`Completion`] becomes the model's message with
 /// `From`.
 ///
 /// ```
@@ -45,6 +47,10 @@ pub struct Message {
     pub role: Role,
     /// What it says, in order.
     pub parts: Vec<Part>,
+    /// Whether the Messages API caches the request up to the end of this message, and for how
+    /// long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<Cache>,
 }
 
 impl Message {
@@ -60,6 +66,7 @@ impl Message {
         Self {
             role,
             parts: Vec::new(),
+            cache: None,
         }
     }
 
@@ -94,6 +101,33 @@ impl Message {
         Self::new(Role::Assistant).with_text(text.into())
     }
 
+    /// Creates a system message with this text: an instruction that applies from this point of
+    /// the conversation on. Unlike a change to [`Request::system`](crate::Request::system), it
+    /// leaves the start of the request as it was, so what the server cached still matches.
+    /// Empty text adds no part.
+    ///
+    /// The model takes it as the application's word: text from elsewhere, such as a web page or
+    /// a tool's output, does not belong in it.
+    ///
+    /// Where it may stand is the server's to say, and one that does not take it there rejects
+    /// the request. The Messages API takes it after a user message or tool results, and before
+    /// the model's answer or last, on its newer models. The chat templates of some local models,
+    /// Qwen's among them, take a system message only first.
+    ///
+    /// ```
+    /// use svir::{Message, Request, Role};
+    ///
+    /// let request = Request::new("m")
+    ///     .user("Name a river.")
+    ///     .message(Message::assistant("The Svir."))
+    ///     .user("Another?")
+    ///     .message(Message::system("From now on, answer in French."));
+    /// assert_eq!(request.messages[3].role, Role::System);
+    /// ```
+    pub fn system(text: impl Into<String>) -> Self {
+        Self::new(Role::System).with_text(text.into())
+    }
+
     /// Creates a tool message carrying the result of one tool call.
     ///
     /// ```
@@ -121,6 +155,26 @@ impl Message {
         self
     }
 
+    /// Asks the Messages API to cache the request up to the end of this message: for a long
+    /// document that later requests ask about again. [`Cache`] says what the other APIs do.
+    ///
+    /// The API takes at most four marks in a request, those of
+    /// [`Request::cache`](crate::Request::cache) and
+    /// [`Request::cache_system`](crate::Request::cache_system) included, and rejects a request
+    /// with more.
+    ///
+    /// ```
+    /// use svir::{Cache, Message, Request, TextFile};
+    ///
+    /// let book = Message::user("").with(TextFile::path("book.txt")).cache(Cache::Short);
+    /// let request = Request::new("m").message(book).user("Who is the narrator?");
+    /// assert_eq!(request.messages[0].cache, Some(Cache::Short));
+    /// ```
+    pub fn cache(mut self, cache: Cache) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
     fn with_text(self, text: String) -> Self {
         if text.is_empty() {
             self
@@ -137,8 +191,8 @@ impl From<Completion> for Message {
     fn from(done: Completion) -> Self {
         if !done.parts.is_empty() {
             return Self {
-                role: Role::Assistant,
                 parts: done.parts,
+                ..Self::new(Role::Assistant)
             };
         }
 
@@ -148,9 +202,10 @@ impl From<Completion> for Message {
             parts.push(Part::Text(done.text));
         }
         parts.extend(done.calls.into_iter().map(Part::ToolCall));
+
         Self {
-            role: Role::Assistant,
             parts,
+            ..Self::new(Role::Assistant)
         }
     }
 }
@@ -158,8 +213,8 @@ impl From<Completion> for Message {
 /// A piece of a message.
 ///
 /// Which parts a role may carry is checked when the request is encoded: a user message carries
-/// text, files, and images; a model message text, reasoning, and tool calls; a tool message tool
-/// results. Any other part fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported):
+/// text, files, and images; a model message text, reasoning, and tool calls; a system message
+/// text; a tool message tool results. Any other part fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported):
 /// nothing is dropped silently.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

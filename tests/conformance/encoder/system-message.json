@@ -1,0 +1,91 @@
+{
+  "description": "A system message stays where the caller put it, as role system; its texts are joined as a user message's are (D72).",
+  "request": {
+    "model": "m",
+    "messages": [
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Be brief."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Answer in French."
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "parts": [
+          {
+            "text": "Bonjour."
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "parts": [
+          {
+            "text": "Now in German."
+          },
+          {
+            "text": "Be kind."
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "body": {
+      "model": "m",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        },
+        {
+          "role": "system",
+          "content": "Answer in French."
+        },
+        {
+          "role": "assistant",
+          "content": "Bonjour."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        },
+        {
+          "role": "system",
+          "content": "Now in German.\n\nBe kind."
+        }
+      ]
+    }
+  }
+}

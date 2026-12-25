@@ -118,19 +118,31 @@ pub fn request(
             .response_format(serde_json::from_value::<ResponseFormat>(format.clone()).unwrap());
     }
 
-    for message in notation["messages"].as_array().unwrap() {
+    if let Some(cache) = notation.get("cache") {
+        request = request.cache(serde_json::from_value(cache.clone()).unwrap());
+    }
+    if let Some(cache) = notation.get("cache_system") {
+        request = request.cache_system(serde_json::from_value(cache.clone()).unwrap());
+    }
+
+    for (index, message) in notation["messages"].as_array().unwrap().iter().enumerate() {
         let parts = message["parts"].as_array().unwrap();
         let role = match message["role"].as_str().unwrap() {
-            "system" => {
+            // The first entry is the system prompt; a later one is a message.
+            "system" if index == 0 => {
                 request = request.system(parts[0]["text"].as_str().unwrap());
                 continue;
             }
+            "system" => Role::System,
             "user" => Role::User,
             "assistant" => Role::Assistant,
             "tool" => Role::Tool,
             other => panic!("unknown role {other}"),
         };
         let mut built = Message::new(role);
+        if let Some(cache) = message.get("cache") {
+            built = built.cache(serde_json::from_value(cache.clone()).unwrap());
+        }
         for part in parts {
             let (kind, value) = part.as_object().unwrap().iter().next().unwrap();
             let text = |key: &str| value[key].as_str().unwrap();

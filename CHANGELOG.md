@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.2.6
+
+### Added
+
+* **Prompt caching on the Messages API**, which caches only what it is asked to:
+  `Request::cache` for the whole request, `Request::cache_system` for the tools
+  and the system prompt, and `Message::cache` for everything up to the end of a
+  message, each for 5 minutes (`Cache::Short`) or an hour (`Cache::Long`). The
+  OpenAI APIs and local servers cache on their own: a mark writes nothing there
+  (D71).
+* **A system message inside the conversation**: `Role::System` and
+  `Message::system`, on all three wire APIs. It carries text alone, and a server
+  that does not take it where it stands rejects the request (D72). An older svir
+  cannot read a stored conversation that has one.
+
 ## 0.2.5
 
 ### Added

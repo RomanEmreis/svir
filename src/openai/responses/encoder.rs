@@ -165,7 +165,11 @@ impl Encoder {
         let mut items = Items::default();
         for (index, message) in request.messages.iter().enumerate() {
             match message.role {
-                Role::User => user(index, message, &mut items, &mut out, measure)?,
+                Role::User => input("user", index, message, &mut items, &mut out, measure)?,
+                Role::System => {
+                    encode::only_text(message)?;
+                    input("system", index, message, &mut items, &mut out, measure)?;
+                }
                 Role::Assistant => assistant(message, &mut items, &mut out)?,
                 Role::Tool => tool(message, &mut items, &mut out)?,
             }
@@ -242,9 +246,10 @@ impl Items {
     }
 }
 
-/// A user message, the one at `index`: one item whose content is its parts, in order. Empty
-/// text is left out, and a message that leaves nothing writes no item.
-fn user(
+/// A user or system message, the one at `index`: one item whose content is its parts, in order.
+/// Empty text is left out, and a message that leaves nothing writes no item.
+fn input(
+    role: &str,
     index: usize,
     message: &Message,
     items: &mut Items,
@@ -264,7 +269,9 @@ fn user(
     }
 
     items.next(out);
-    out.raw(br#"{"type":"message","role":"user","content":["#);
+    out.raw(br#"{"type":"message","role":"#);
+    out.string(role);
+    out.raw(br#","content":["#);
 
     let mut first = true;
     for (part, piece) in message.parts.iter().enumerate() {
