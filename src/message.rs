@@ -111,8 +111,8 @@ impl Message {
     ///
     /// Where it may stand is the server's to say, and one that does not take it there rejects
     /// the request. The Messages API takes it after a user message or tool results, and before
-    /// the model's answer or last, on its newer models. The chat templates of some local models,
-    /// Qwen's among them, take a system message only first.
+    /// the model's answer or last, on its newer models. On a local server the model's chat template
+    /// decides, and some take a system message only first; LM Studio joins all of them into one.
     ///
     /// ```
     /// use svir::{Message, Request, Role};
