@@ -427,7 +427,7 @@ impl Completion {
         let timing = self.timing.as_ref()?;
         let window = timing.last_token.checked_sub(timing.first_token)?;
         (usage.output > 1 && window >= MIN_RATE_WINDOW)
-            .then(|| usage.output as f64 / window.as_secs_f64())
+            .then_some(usage.output as f64 / window.as_secs_f64())
     }
 }
 
