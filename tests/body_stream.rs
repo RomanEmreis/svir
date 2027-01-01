@@ -192,3 +192,83 @@ async fn the_client_keeps_the_part_of_an_attachment_that_fails_as_it_is_sent() {
     );
     assert_eq!(error.part(), Some((0, 1)));
 }
+
+#[tokio::test]
+async fn only_a_regular_file_is_an_attachment() {
+    let directory = scratch("directory");
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut paths = vec![directory];
+    // One that never ends: reading it to its end would not either.
+    if cfg!(unix) {
+        paths.push("/dev/zero".into());
+    }
+
+    for path in paths {
+        let text = Message::user("Read:").with(TextFile::path(&path));
+        let image = Message::user("Look:").with(Image::path(&path).media_type("image/png"));
+
+        for message in [text, image] {
+            let request = Request::new("m").message(message);
+            let error = Encoder::new().encode_files(&request).await.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Attachment);
+            assert_eq!(
+                error.detail(),
+                Some("the path is not that of a regular file")
+            );
+            assert_eq!(error.part(), Some((0, 1)));
+        }
+    }
+}
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn a_client_told_not_to_reads_no_file() {
+    use svir::testing::{Answer, Reply, Scripted};
+    use svir::{Client, Limits};
+
+    let path = scratch("private.txt");
+    std::fs::write(&path, "not for the model").unwrap();
+    let in_json = serde_json::json!({
+        "role": "user",
+        "parts": [{"text": "hi"}, {"file": {"name": "notes", "path": path}}],
+    });
+    let from_elsewhere: Message = serde_json::from_value(in_json).unwrap();
+    let in_memory = Message::user("hi").with(TextFile::text("notes", "for the model"));
+
+    for (name, client) in [
+        ("chat", Client::openai("http://127.0.0.1:1")),
+        ("responses", Client::openai_responses("http://127.0.0.1:1")),
+        (
+            "messages",
+            Client::anthropic().base_url("http://127.0.0.1:1"),
+        ),
+    ] {
+        let answer = Answer::new().text("ok");
+        let backend = Scripted::new([match name {
+            "chat" => Reply::openai(&answer),
+            "responses" => Reply::openai_responses(&answer),
+            _ => Reply::anthropic(&answer),
+        }]);
+        let client = client
+            .attachment_paths(false)
+            .limits(Limits::default())
+            .http(backend.clone())
+            .build()
+            .unwrap();
+        let request = |message: &Message| {
+            Request::new("m")
+                .max_tokens(16)
+                .user("first")
+                .message(message.clone())
+        };
+
+        let error = client.complete(request(&from_elsewhere)).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Attachment, "{name}");
+        assert_eq!(error.detail(), Some("the client does not read file paths"));
+        assert_eq!(error.part(), Some((1, 1)));
+        assert!(backend.requests().is_empty(), "{name}");
+
+        let done = client.complete(request(&in_memory)).await.unwrap();
+        assert_eq!(done.text, "ok", "{name}");
+    }
+}

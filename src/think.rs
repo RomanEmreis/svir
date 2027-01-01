@@ -23,22 +23,26 @@ impl ThinkSplitter {
         let mut buf = std::mem::take(&mut self.carry);
         buf.push_str(text);
 
-        loop {
-            let marker = if self.inside { CLOSE } else { OPEN };
-            if let Some(at) = buf.find(marker) {
-                self.emit(&buf[..at], &mut pieces);
-                buf.drain(..at + marker.len());
-                self.inside = !self.inside;
-                continue;
-            }
-
-            let keep = partial_tail(&buf, marker);
-            let head = buf.len() - keep;
-            self.emit(&buf[..head], &mut pieces);
-            self.carry = buf.split_off(head);
-
-            return pieces;
+        // What is split already is stepped over, not removed: an event can be nothing but markers,
+        // and moving the rest of it for each one would take time by the square of its length.
+        let mut rest = buf.as_str();
+        while let Some(at) = rest.find(self.marker()) {
+            let after = at + self.marker().len();
+            self.emit(&rest[..at], &mut pieces);
+            self.inside = !self.inside;
+            rest = &rest[after..];
         }
+
+        let (head, tail) = rest.split_at(rest.len() - partial_tail(rest, self.marker()));
+        self.emit(head, &mut pieces);
+        self.carry = tail.to_owned();
+
+        pieces
+    }
+
+    /// The marker looked for next.
+    fn marker(&self) -> &'static str {
+        if self.inside { CLOSE } else { OPEN }
     }
 
     /// Writes out a held tail at the end of the stream.

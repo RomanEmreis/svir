@@ -5,6 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.2.7
+
+### Added
+
+* **`ClientBuilder::attachment_paths(false)`**, for a client whose messages come
+  from elsewhere, such as JSON a browser sent: a request with an attachment held
+  as a file path fails with `Attachment` before any file is opened. Paths are
+  read by default, as before (D73).
+
+### Changed
+
+* **The `Trace` layer records the model as a string**, which a subscriber quotes
+  and escapes, in place of plain text.
+* **An error says less of what broke a connection**: not the HTTP/2 error code,
+  nor the names in a certificate that was refused (D19).
+
+### Fixed
+
+* **A call is not handed out to run when the server contradicts itself about how
+  the answer ended** (D47). On the Messages API, a stop reason that differs from
+  the one before it is `Protocol`, and a block after the stop reason is
+  `Unsupported`; the later stop reason counted, and made cut calls executable. On
+  the Responses API, `response.completed` for a response whose own status, error,
+  or `incomplete_details` says otherwise is read as that, and a call the server
+  calls incomplete in a response that completed is `Protocol`.
+* **An attachment that is not a regular file**, such as a directory, a pipe, or a
+  device, fails with `Attachment` before it is opened. A device that never ends
+  was read for good (P13).
+
+### Security
+
+* **A model listing always ends.** `Client::list_models` followed the pages of a
+  server whose cursors go round for good, and could take a hundred times the
+  memory of what it received. All of its pages together are now held to 5
+  minutes, 100 requests, and 8 MiB, or `Limits::wire_bytes` when that is less
+  (P23).
+* **An answer no longer takes time by the square of its length.** `<think>` tags
+  after many reasoning blocks, or many of them in one event, kept a thread busy
+  for minutes within the default limits. An answer on the Messages or Responses
+  API has at most 16,384 parts, which bounds its memory too (P24).
+* **The arguments of a call are checked without a copy** when they go back over
+  the Messages API; large ones took up to a hundred times their size in memory.
+* **Credentials are withheld in more places**: in `Error::server_message`, when
+  the server repeats the API key or the value of a header the caller added; in
+  the `Debug` of a `ClientBuilder` whose URL has them, of `HttpResponse`, and of
+  `testing::Received`; and in the error for a key given to `api_key_env` in place
+  of a variable's name (D19).
+* **The text a server closes an HTTP/2 connection with** stays out of `Display`
+  and `Debug` of the error, as the rest of its words do (D19).
+* **The docs of `Message` and `Request` say what JSON from elsewhere can do**: name
+  a file of the application's, and, since 0.2.6, claim the `system` role.
+
 ## 0.2.6
 
 ### Added

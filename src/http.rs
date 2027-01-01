@@ -105,25 +105,25 @@ pub struct HttpBody {
 
 impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let headers: Vec<(&str, &str)> = self
-            .headers
-            .iter()
-            .map(|(name, value)| {
-                let shown = if is_plain(name) {
-                    value.as_str()
-                } else {
-                    WITHHELD
-                };
-                (name.as_str(), shown)
-            })
-            .collect();
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
             .field("url", &self.url)
-            .field("headers", &headers)
+            .field("headers", &shown(&self.headers))
             .field("body_length", &self.body.as_ref().map(|body| body.length))
             .finish()
     }
+}
+
+/// Headers as `Debug` shows them: every name, and the values that hold nothing secret.
+pub(crate) fn shown(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let value = if is_plain(name) { value } else { WITHHELD };
+
+            (name.as_str(), value)
+        })
+        .collect()
 }
 
 /// Whether a request header holds nothing secret: `content-type` or `accept`, which svir writes
@@ -179,7 +179,25 @@ impl<B> fmt::Debug for HttpResponse<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
-            .field("headers", &self.headers)
+            .field("headers", &shown(&self.headers))
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_response_shows_the_names_of_its_headers() {
+        let headers = [
+            ("content-type", "text/event-stream"),
+            ("set-cookie", "s3cret"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let shown = format!("{:?}", HttpResponse::new(200, headers.to_vec(), ()));
+
+        assert!(shown.contains("set-cookie") && shown.contains("text/event-stream"));
+        assert!(!shown.contains("s3cret"), "{shown}");
     }
 }

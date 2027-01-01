@@ -4,7 +4,12 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, ErrorKind, FinishReason, ToolCall, ToolCallDelta};
+use crate::{Error, ErrorKind, FinishReason, Part, ToolCall, ToolCallDelta};
+
+/// The most parts one answer may have. A part takes far more memory than the few bytes that can
+/// begin one, so the wire limit alone does not hold it down. An answer that reaches this is little
+/// but tags (P24).
+const PARTS: usize = 16 * 1024;
 
 /// How strictly a response is read, set on the client builder or a decoder.
 ///
@@ -44,6 +49,9 @@ pub enum Think {
 
 /// Bounds on one response. They apply in every mode; reaching one is
 /// [`ErrorKind::ResponseLimit`](crate::ErrorKind::ResponseLimit).
+///
+/// Two more are fixed: an answer has at most 16,384 [`parts`](crate::Completion::parts), and a
+/// model listing is at most 8 MiB and 100 pages, or `wire_bytes` when that is less.
 ///
 /// ```
 /// use svir::Limits;
@@ -180,6 +188,15 @@ pub(crate) fn stops_early(finish: FinishReason) -> bool {
     )
 }
 
+/// Fails for an answer that has more parts than any real one.
+pub(crate) fn check_parts(parts: &[Part]) -> Result<(), Error> {
+    if parts.len() <= PARTS {
+        return Ok(());
+    }
+
+    Err(Error::new(ErrorKind::ResponseLimit).with_detail("more parts than an answer may have"))
+}
+
 /// An answer with more tool calls than the limit allows.
 pub(crate) fn over_call_limit() -> Error {
     Error::new(ErrorKind::ResponseLimit).with_detail("more tool calls than the tool-call limit")
@@ -203,5 +220,42 @@ mod tests {
             (67_108_864, 262_144, 64)
         );
         assert_eq!(Limits::default().tool_calls(1).tool_calls, 1);
+    }
+
+    #[test]
+    fn an_answer_of_countless_parts_reaches_a_limit() {
+        use crate::{anthropic::messages, openai::responses};
+
+        // Each pair of markers begins two parts, and the events stay within their own limit.
+        let text = "a<think>b</think>".repeat(PARTS / 2);
+        let halves = [
+            &text[..text.len() / 2],
+            &text[text.len() / 2..],
+            "a<think>b",
+        ];
+        let limit = Some(ErrorKind::ResponseLimit);
+
+        let mut decoder = messages::Decoder::strict();
+        decoder.push(b"data: {\"type\":\"message_start\"}\n\n");
+        decoder.push(b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\"}}\n\n");
+        let ends = halves.map(|text| {
+            let event = format!("data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n");
+            failure(decoder.push(event.as_bytes()))
+        });
+        assert_eq!(ends, [None, None, limit]);
+
+        let mut decoder = responses::Decoder::strict();
+        decoder.push(b"data: {\"type\":\"response.created\"}\n\n");
+        decoder.push(b"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\"}}\n\n");
+        let ends = halves.map(|text| {
+            let event = format!("data: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"{text}\"}}\n\n");
+            failure(decoder.push(event.as_bytes()))
+        });
+        assert_eq!(ends, [None, None, limit]);
+    }
+
+    /// The kind of the error a push ended with.
+    fn failure(events: Vec<Result<crate::Event, Error>>) -> Option<ErrorKind> {
+        events.last()?.as_ref().err().map(Error::kind)
     }
 }

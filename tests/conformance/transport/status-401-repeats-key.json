@@ -1,0 +1,35 @@
+{
+  "description": "A server that repeats the credentials it refused: they are taken out of its message, which an application may show (D17).",
+  "config": {
+    "base_url": "{server}/v1",
+    "api_key": "sk-test-0123456789abcdef",
+    "headers": {
+      "x-gateway-key": "gateway-0123456789abcdef"
+    }
+  },
+  "server": [
+    {
+      "status": 401,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "{\"error\": {\"message\": \"Incorrect API key provided: sk-test-0123456789abcdef (gateway-0123456789abcdef).\"}}"
+    }
+  ],
+  "calls": [
+    {
+      "expect": {
+        "error": "authentication",
+        "retryable": false,
+        "status": 401,
+        "message": "Incorrect API key provided: <withheld> (<withheld>)."
+      }
+    }
+  ],
+  "expect_requests": [
+    {
+      "method": "POST",
+      "path": "/v1/chat/completions"
+    }
+  ]
+}

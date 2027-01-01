@@ -374,14 +374,20 @@ impl<B: Backend> Layer<B> for Trace {
         use crate::Event;
 
         let started = Instant::now();
+        // Recorded as a string, which a subscriber quotes: the name may come from the caller's
+        // users, and as plain text a line break in it would start a line of its own.
         let model = request.model.clone();
-        tracing::debug!(model = %model, messages = request.messages.len(), "request");
+        tracing::debug!(
+            model = model.as_str(),
+            messages = request.messages.len(),
+            "request"
+        );
 
         let stream = match next.run(request).await {
             Ok(stream) => stream,
             Err(error) => {
                 tracing::warn!(
-                    model = %model,
+                    model = model.as_str(),
                     kind = ?error.kind(),
                     request_id = error.request_id(),
                     elapsed_ms = started.elapsed().as_millis() as u64,
@@ -391,7 +397,7 @@ impl<B: Backend> Layer<B> for Trace {
             }
         };
         tracing::debug!(
-            model = %model,
+            model = model.as_str(),
             request_id = stream.request_id(),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "response started"
@@ -399,7 +405,7 @@ impl<B: Backend> Layer<B> for Trace {
 
         Ok(stream.inspect(move |item| match item {
             Ok(Event::Completed(done)) => tracing::info!(
-                model = %model,
+                model = model.as_str(),
                 finish = ?done.finish,
                 request_id = done.request_id.as_deref(),
                 input_tokens = done.usage.map(|usage| usage.input),
@@ -409,7 +415,7 @@ impl<B: Backend> Layer<B> for Trace {
                 "answer complete"
             ),
             Err(error) => tracing::warn!(
-                model = %model,
+                model = model.as_str(),
                 kind = ?error.kind(),
                 request_id = error.request_id(),
                 elapsed_ms = started.elapsed().as_millis() as u64,

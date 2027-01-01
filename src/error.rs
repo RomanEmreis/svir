@@ -58,10 +58,11 @@ pub enum ErrorKind {
     /// role cannot carry, a setting a wire API has no form for, input unknown in strict mode, a
     /// success that is not an event stream, or a status svir does not map, such as 404.
     Unsupported,
-    /// The response exceeded a configured limit, of [`Limits`](crate::Limits).
+    /// The response exceeded a limit, one of [`Limits`](crate::Limits) or one of the fixed ones it
+    /// lists.
     ResponseLimit,
-    /// An attachment could not be sent: its file could not be read or changed after the body
-    /// was built, a text file is not UTF-8 or not the escaped length it declares, or an image
+    /// An attachment could not be sent: its file could not be read, is not a regular file, or
+    /// changed after the body was built, the client does not read file paths, a text file is not UTF-8 or not the escaped length it declares, or an image
     /// has no media type. The detail says which, and [`Error::part`] which attachment.
     Attachment,
     /// The client configuration is invalid: the URL, the source of the API key, or a header.
@@ -266,6 +267,9 @@ impl Error {
 
     /// Returns the server's own message, if it sent one, cut to 4 KiB: for showing to a person,
     /// not for logging.
+    ///
+    /// The API key and the values of headers the caller added are withheld where the message of an
+    /// error response repeats them whole. A part of a key, as a server that masks it shows, stays.
     pub fn server_message(&self) -> Option<&str> {
         self.server_message.as_deref()
     }

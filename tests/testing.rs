@@ -359,3 +359,24 @@ async fn a_status_reply_carries_its_headers_and_body() {
     assert_eq!(error.status(), Some(400));
     assert_eq!(error.server_message(), Some("bad request"));
 }
+
+#[tokio::test]
+async fn a_received_request_shows_no_credentials() {
+    let backend = Scripted::new([Reply::openai(&Answer::new().text("ok"))]);
+    let client = Client::openai("http://127.0.0.1:1")
+        .api_key("a-real-key")
+        .header("x-gateway-key", "another-key")
+        .http(backend.clone())
+        .build()
+        .unwrap();
+    client.complete(Request::new("m").user("hi")).await.unwrap();
+
+    let received = &backend.requests()[0];
+    assert_eq!(received.header("authorization"), Some("Bearer a-real-key"));
+    let shown = format!("{received:?}");
+    assert!(shown.contains("x-gateway-key") && shown.contains("application/json"));
+    assert!(
+        !shown.contains("a-real-key") && !shown.contains("another-key"),
+        "{shown}"
+    );
+}

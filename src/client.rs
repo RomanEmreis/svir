@@ -18,7 +18,6 @@ use ::hyper::header::{
 use bytes::Bytes;
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{
     Completion, Error, ErrorKind, EventStream, LeftOut, Limits, Mode, RawStream, Request, Think,
@@ -26,6 +25,7 @@ use crate::{
         self,
         wire::{VERSION, VERSION_HEADER},
     },
+    encode,
     http::{Backend, HttpBody, HttpRequest, HttpResponse, Hyper, Method},
     layer::{Erased, Layer, Next, Wrap},
     openai::{chat, responses},
@@ -65,6 +65,12 @@ const RESERVED_HEADERS: [HeaderName; 8] = [
 const ANTHROPIC_URL: &str = "https://api.anthropic.com";
 /// The most models one page of the Messages API's listing holds.
 const MODEL_PAGE: u32 = 1000;
+/// The most of a model listing that is read, all of its pages together (P23).
+const LISTING_LIMIT: usize = 8 * 1024 * 1024;
+/// The most pages of a model listing that are asked for (P23).
+const LISTING_PAGES: usize = 100;
+/// A model listing takes at most this long, all of its pages together (P23).
+const LISTING_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The wire API a client speaks (D13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +129,8 @@ struct Inner<B> {
     include_usage: bool,
     /// Whether a request rejected with optional fields is retried without them (D48).
     lean_retry: bool,
+    /// Whether attachments held as file paths are read (D73).
+    attachment_paths: bool,
     mode: Mode,
     limits: Limits,
     think: Think,
@@ -210,6 +218,7 @@ impl ClientBuilder {
             allow_http: false,
             include_usage: true,
             lean_retry: true,
+            attachment_paths: true,
             mode: Mode::default(),
             limits: Limits::default(),
             think: Think::default(),
@@ -370,12 +379,15 @@ impl<B: Backend> Client<B> {
 
     /// Lists the models the server reports, unfiltered: every page of them from the Messages
     /// API, which pages its listing, and the one page of the OpenAI APIs. The listing does not
-    /// pass through layers.
+    /// pass through layers, so it has limits of its own: 5 minutes, 100 pages, and 8 MiB, or
+    /// [`Limits::wire_bytes`] when that is less, for all of it together.
     ///
     /// # Errors
     ///
     /// Fails as [`stream`](Self::stream) does for a server that cannot be reached or a status
-    /// that is not a success, and with [`ErrorKind::Protocol`] for a listing that is not one.
+    /// that is not a success, with [`ErrorKind::Protocol`] for a listing that is not one, with
+    /// [`ErrorKind::ResponseLimit`] for one that is too long, and with [`ErrorKind::Timeout`] for
+    /// one that takes too long.
     ///
     /// ```no_run
     /// use svir::Client;
@@ -389,21 +401,34 @@ impl<B: Backend> Client<B> {
     /// # }
     /// ```
     pub async fn list_models(&self) -> Result<Vec<Model>, Error> {
+        tokio::time::timeout(LISTING_TIMEOUT, self.listing())
+            .await
+            .unwrap_or_else(|_| {
+                Err(Error::new(ErrorKind::Timeout)
+                    .with_detail("the model listing was not complete in time"))
+            })
+    }
+
+    /// Every page of the model listing. The server says when it ends, so it is held to a number
+    /// of pages and of bytes: a cursor that goes round would otherwise be followed for good.
+    async fn listing(&self) -> Result<Vec<Model>, Error> {
         let inner = &self.inner;
+        let mut room = inner.limits.wire_bytes.min(LISTING_LIMIT);
+
         if inner.wire != Wire::Messages {
             return self
-                .get_json(inner.models_url.to_string(), openai_models)
+                .get_json(inner.models_url.to_string(), &mut room, openai_models)
                 .await;
         }
 
         let mut models = Vec::new();
         let mut after: Option<String> = None;
-        loop {
+        for _ in 0..LISTING_PAGES {
             let url = match &after {
                 None => inner.models_url.to_string(),
                 Some(id) => format!("{}&after_id={}", inner.models_url, query_value(id)),
             };
-            let page = self.get_json(url, messages_page).await?;
+            let page = self.get_json(url, &mut room, messages_page).await?;
             models.extend(page.models);
 
             match page.last {
@@ -412,19 +437,23 @@ impl<B: Backend> Client<B> {
                 _ => return Ok(models),
             }
         }
+
+        Err(too_long("the model listing has too many pages"))
     }
 
-    /// What `read` makes of the JSON a GET of `url` answers with.
+    /// What `read` makes of the JSON a GET of `url` answers with. `room` is how many bytes the
+    /// listing may still take, less by this answer afterwards.
     async fn get_json<T>(
         &self,
         url: String,
-        read: fn(&Value) -> Result<T, Error>,
+        room: &mut usize,
+        read: fn(&[u8]) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let request = self.request(Method::Get, url, None);
         let mut response = self.exchange(request).await?;
 
         // Every failure from here on came with the response, and names it (D65).
-        self.read_listing(&mut response, read)
+        self.read_listing(&mut response, room, read)
             .await
             .map_err(|error| error.or_request_id(status::request_id(&response).as_deref()))
     }
@@ -433,21 +462,29 @@ impl<B: Backend> Client<B> {
     async fn read_listing<T>(
         &self,
         response: &mut HttpResponse<B::Body>,
-        read: fn(&Value) -> Result<T, Error>,
+        room: &mut usize,
+        read: fn(&[u8]) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.succeeded(response).await?;
 
         let inner = &self.inner;
         let wait = inner.idle.unwrap_or(IDLE_TIMEOUT);
-        let body = read_some(&mut response.body, inner.limits.wire_bytes, wait).await;
-        let listing = serde_json::from_slice(&body).map_err(|_| malformed())?;
+        // One byte more than there is room for tells a listing that is too long from one that
+        // fits exactly.
+        let body = read_some(&mut response.body, room.saturating_add(1), wait).await;
+        *room = room
+            .checked_sub(body.len())
+            .ok_or_else(|| too_long("the model listing is longer than its limit"))?;
 
-        read(&listing)
+        read(&body)
     }
 
     /// Opens the answer stream, learning on the way which optional fields the model refuses.
     async fn open(&self, request: &Request) -> Result<RawStream<B>, Error> {
         let inner = &self.inner;
+        if !inner.attachment_paths {
+            encode::refuse_paths(request)?;
+        }
         if inner.wire != Wire::Chat {
             return self.attempt(request, LeftOut::default()).await;
         }
@@ -619,13 +656,27 @@ impl<B: Backend> Client<B> {
             MESSAGE_WAIT
         };
         let body = read_some(&mut response.body, ERROR_BODY_LIMIT, wait).await;
-        let mut error = status::classify(response.status, status::retry_after(response), &body);
+        let mut error = status::classify(
+            response.status,
+            status::retry_after(response),
+            &body,
+            self.secrets(),
+        );
 
         // The server's verdict on retrying stands over the status's (D64).
         if let Some(retryable) = status::should_retry(response) {
             error = error.with_retryable(retryable);
         }
         Err(error)
+    }
+
+    /// The credentials a request carries: the API key, and the values of the caller's headers,
+    /// any of which may be one.
+    fn secrets(&self) -> impl Iterator<Item = &str> {
+        let key = self.inner.authorization.iter().map(|key| &*key.0);
+        let headers = self.inner.headers.values();
+
+        key.chain(headers.filter_map(|value| value.to_str().ok()))
     }
 }
 
@@ -672,6 +723,7 @@ pub struct ClientBuilder<B = Hyper> {
     allow_http: bool,
     include_usage: bool,
     lean_retry: bool,
+    attachment_paths: bool,
     mode: Mode,
     limits: Limits,
     think: Think,
@@ -721,7 +773,9 @@ impl<B> ClientBuilder<B> {
     /// sends it as [`api_key`](Self::api_key) does. svir reads no variable unless told to.
     ///
     /// A variable that is not set, or not text, is [`ErrorKind::Config`] when the client is
-    /// built; the error names the variable, never its value.
+    /// built. The error never has the variable's value, and has its name only when that is
+    /// written as such names are, in capitals, digits, and underscores: anything else may be a
+    /// key passed here by mistake.
     ///
     /// ```no_run
     /// use svir::Client;
@@ -861,6 +915,32 @@ impl<B> ClientBuilder<B> {
     /// ```
     pub fn lean_retry(mut self, retry: bool) -> Self {
         self.lean_retry = retry;
+        self
+    }
+
+    /// Sets whether the client reads attachments held as file paths: on by default.
+    ///
+    /// Turn it off for a client whose messages come from elsewhere, such as JSON a browser sent,
+    /// read into a [`Message`](crate::Message) or a [`Request`]. An attachment there can name any
+    /// file the application can read, and its content would go to the model. With `false`, a
+    /// request with such an attachment fails with [`ErrorKind::Attachment`] before any file is
+    /// opened; attachments held in memory are sent as before.
+    ///
+    /// ```no_run
+    /// use svir::{Client, ErrorKind, Message, Request};
+    ///
+    /// # async fn run(from_browser: &str) -> Result<(), Box<dyn std::error::Error>> {
+    /// let client = Client::openai("http://127.0.0.1:1234").attachment_paths(false).build()?;
+    ///
+    /// // {"role":"user","parts":[{"file":{"name":"notes","path":"/etc/passwd"}}]}
+    /// let message: Message = serde_json::from_str(from_browser)?;
+    /// let error = client.complete(Request::new("m").message(message)).await.unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::Attachment);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn attachment_paths(mut self, read: bool) -> Self {
+        self.attachment_paths = read;
         self
     }
 
@@ -1058,6 +1138,7 @@ impl<B> ClientBuilder<B> {
             allow_http: self.allow_http,
             include_usage: self.include_usage,
             lean_retry: self.lean_retry,
+            attachment_paths: self.attachment_paths,
             mode: self.mode,
             limits: self.limits,
             think: self.think,
@@ -1125,6 +1206,7 @@ impl<B> ClientBuilder<B> {
                 idle: self.idle_timeout,
                 include_usage: self.include_usage,
                 lean_retry: self.lean_retry,
+                attachment_paths: self.attachment_paths,
                 mode: self.mode,
                 limits: self.limits,
                 think: self.think,
@@ -1188,8 +1270,15 @@ impl<B: Backend> ClientBuilder<B> {
 
 impl<B> fmt::Debug for ClientBuilder<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Not validated yet: what `build` refuses in a URL is where a credential would be.
+        let url = if self.url.contains(['@', '?', '#']) {
+            crate::http::WITHHELD
+        } else {
+            &self.url
+        };
+
         f.debug_struct("ClientBuilder")
-            .field("url", &self.url)
+            .field("url", &url)
             .finish_non_exhaustive()
     }
 }
@@ -1200,9 +1289,16 @@ impl Key {
             Key::None => return Ok(None),
             Key::Value(key) => key,
             Key::Env(name) => std::env::var(&name).map_err(|_| {
-                config(format!(
-                    "the API key variable {name} is not set or not text"
-                ))
+                if is_variable_name(&name) {
+                    config(format!(
+                        "the API key variable {name} is not set or not text"
+                    ))
+                } else {
+                    config(
+                        "the API key variable is not set or not text; api_key_env takes the name \
+                         of a variable, not a key",
+                    )
+                }
             })?,
             Key::File(path) => {
                 let unreadable = |source: std::io::Error| {
@@ -1221,6 +1317,14 @@ impl Key {
         }
         Ok(Some(Secret(key.into())))
     }
+}
+
+/// Whether `name` is written as the name of an environment variable usually is, and so is no key.
+fn is_variable_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Validates the caller's headers. A name given again replaces the earlier value, and every value
@@ -1279,20 +1383,36 @@ fn malformed() -> Error {
     Error::new(ErrorKind::Protocol).with_detail("the model listing is malformed")
 }
 
-/// The models of a listing.
-fn data(listing: &Value) -> Result<&Vec<Value>, Error> {
-    listing
-        .get("data")
-        .and_then(Value::as_array)
-        .ok_or_else(malformed)
+fn too_long(detail: &'static str) -> Error {
+    Error::new(ErrorKind::ResponseLimit).with_detail(detail)
 }
 
-/// The models of a listing from an OpenAI API: one page with every model.
-fn openai_models(listing: &Value) -> Result<Vec<Model>, Error> {
-    data(listing)?
-        .iter()
-        .map(|model| serde_json::from_value(model.clone()).map_err(|_| malformed()))
-        .collect()
+/// A listing as an OpenAI API sends it: one page with every model. Read into these types and not
+/// into a JSON value, which takes up to a hundred times the memory of its text.
+#[derive(Deserialize)]
+struct OpenAiListing {
+    data: Vec<Model>,
+}
+
+/// One page of a listing as the Messages API sends it.
+#[derive(Deserialize)]
+struct MessagesListing {
+    data: Vec<MessagesModel>,
+    has_more: Option<bool>,
+    last_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MessagesModel {
+    id: String,
+    display_name: Option<String>,
+}
+
+/// The models of a listing from an OpenAI API.
+fn openai_models(listing: &[u8]) -> Result<Vec<Model>, Error> {
+    let listing: OpenAiListing = serde_json::from_slice(listing).map_err(|_| malformed())?;
+
+    Ok(listing.data)
 }
 
 /// One page of the Messages API's listing.
@@ -1303,22 +1423,21 @@ struct Page {
 }
 
 /// One page of the Messages API's listing, which pages it.
-fn messages_page(page: &Value) -> Result<Page, Error> {
-    let mut models = Vec::new();
-    for model in data(page)? {
-        let text = |key: &str| model.get(key).and_then(Value::as_str);
-        let id = text("id").ok_or_else(malformed)?;
-        models.push(Model {
-            id: id.to_owned(),
-            name: text("display_name").map(str::to_owned),
-        });
-    }
+fn messages_page(page: &[u8]) -> Result<Page, Error> {
+    let page: MessagesListing = serde_json::from_slice(page).map_err(|_| malformed())?;
+    let models = page
+        .data
+        .into_iter()
+        .map(|model| Model {
+            id: model.id,
+            name: model.display_name,
+        })
+        .collect();
 
     // A page with more after it says where they start.
-    let more = page.get("has_more").and_then(Value::as_bool) == Some(true);
-    let last = match page.get("last_id").and_then(Value::as_str) {
-        Some(last) if more => Some(last.to_owned()),
-        None if more => return Err(malformed()),
+    let last = match page.last_id {
+        Some(last) if page.has_more == Some(true) => Some(last),
+        None if page.has_more == Some(true) => return Err(malformed()),
         _ => None,
     };
 
@@ -1565,5 +1684,63 @@ mod tests {
         movable::<EventStream>();
         movable::<RawStream>();
         movable::<Client>();
+    }
+
+    #[test]
+    fn a_builder_shows_no_credentials_in_its_url() {
+        for url in [
+            "https://user:hunter2@example.com/v1",
+            "https://example.com/v1?key=hunter2",
+            "https://example.com/v1#hunter2",
+        ] {
+            let shown = format!("{:?}", Client::openai(url));
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+
+        let shown = format!("{:?}", Client::openai("http://127.0.0.1:1234"));
+        assert!(shown.contains("http://127.0.0.1:1234"), "{shown}");
+    }
+
+    #[test]
+    fn a_key_given_for_the_name_of_a_variable_is_not_shown() {
+        let shown = |name: &str| Key::Env(name.into()).resolve().unwrap_err().to_string();
+
+        assert!(shown("SVIR_TEST_KEY_THAT_IS_NOT_SET").contains("SVIR_TEST_KEY_THAT_IS_NOT_SET"));
+        for key in ["sk-live-0123", "gsk_0123abc", "0123456789abcdef", ""] {
+            let error = shown(key);
+            assert!(error.contains("not a key"), "{error}");
+            assert!(key.is_empty() || !error.contains(key), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_listing_is_read_as_either_api_sends_it() {
+        let models = openai_models(
+            br#"{"object":"list","data":[{"id":"a","name":"A","x":[{}]},{"id":"b","name":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name.as_deref(), Some("A"));
+        assert_eq!(models[1].name, None);
+
+        let page = messages_page(
+            br#"{"data":[{"type":"model","id":"a","display_name":"A"}],"has_more":true,"last_id":"a"}"#,
+        )
+        .unwrap();
+        assert_eq!(page.models[0].name.as_deref(), Some("A"));
+        assert_eq!(page.last.as_deref(), Some("a"));
+
+        // A page that is the last one may say so, or name its last model, or neither.
+        for end in [r#""has_more":false,"last_id":"a""#, r#""last_id":null"#] {
+            let page = messages_page(format!(r#"{{"data":[],{end}}}"#).as_bytes()).unwrap();
+            assert_eq!(page.last, None);
+        }
+
+        for not_one in ["{}", r#"{"data":{}}"#, r#"{"data":[{"name":"A"}]}"#, "nope"] {
+            let error = openai_models(not_one.as_bytes()).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Protocol, "{not_one}");
+            assert!(messages_page(not_one.as_bytes()).is_err(), "{not_one}");
+        }
+        assert!(messages_page(br#"{"data":[],"has_more":true}"#).is_err());
     }
 }

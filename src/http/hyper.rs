@@ -233,14 +233,17 @@ impl Body for SizedBody {
 
 /// Maps a hyper failure. A failure of the request body itself, such as an attachment that
 /// changed, keeps its own kind, detail, and part; a timed-out connect is a timeout; the rest is
-/// transport, described by its chain of causes, which name no URL and no header. A failure to
-/// connect is marked as never having reached the server.
+/// transport, described by those of its causes whose words are not the server's: they name no URL
+/// and no header, and repeat nothing it sent (D19). A failure to connect is marked as never
+/// having reached the server.
 fn failed(error: &(dyn StdError + 'static)) -> Error {
     let unsent = error
         .downcast_ref::<hyper_util::client::legacy::Error>()
         .is_some_and(hyper_util::client::legacy::Error::is_connect);
 
     let mut timed_out = false;
+    // Below a hyper error the connection is open, and a cause may quote the other side.
+    let mut connected = false;
     let mut causes = String::new();
     let mut cause: Option<&(dyn StdError + 'static)> = Some(error);
     while let Some(current) = cause {
@@ -260,8 +263,10 @@ fn failed(error: &(dyn StdError + 'static)) -> Error {
             timed_out |= io.kind() == io::ErrorKind::TimedOut;
         }
 
+        connected |= current.is::<hyper::Error>();
+        let message = described(current, connected).unwrap_or_default();
+
         // Some errors print their cause themselves; it is not said twice.
-        let message = current.to_string();
         if !causes.ends_with(&message) {
             if !causes.is_empty() {
                 causes.push_str(": ");
@@ -277,4 +282,136 @@ fn failed(error: &(dyn StdError + 'static)) -> Error {
         Error::new(ErrorKind::Transport).with_detail(causes)
     };
     if unsent { mapped.with_unsent() } else { mapped }
+}
+
+/// What one cause of a failure says, or `None` when its words may be the server's: HTTP/2 lets a
+/// server close a connection with a text of its own, which the HTTP/2 error prints.
+fn described(cause: &(dyn StdError + 'static), connected: bool) -> Option<String> {
+    if let Some(io) = cause.downcast_ref::<io::Error>() {
+        let inner = io.get_ref().map(|inner| inner as &(dyn StdError + 'static));
+
+        return Some(match inner.and_then(tls_failure) {
+            Some(tls) => tls,
+            // One that wraps another error prints it.
+            None if connected && inner.is_some() => io.kind().to_string(),
+            None => io.to_string(),
+        });
+    }
+    if let Some(tls) = tls_failure(cause) {
+        return Some(tls);
+    }
+
+    (!connected || cause.is::<hyper::Error>()).then(|| cause.to_string())
+}
+
+/// What a TLS failure says, without the names in the server's certificate or the host's.
+#[cfg(any(feature = "tls-ring", feature = "tls-aws-lc"))]
+fn tls_failure(cause: &(dyn StdError + 'static)) -> Option<String> {
+    use rustls::{CertificateError, Error as Tls};
+
+    let refused = |why: &str| format!("the server's certificate is not accepted: {why}");
+
+    Some(match cause.downcast_ref::<Tls>()? {
+        Tls::InvalidCertificate(certificate) => refused(match certificate {
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+                "it is for another name"
+            }
+            CertificateError::UnknownIssuer => "its issuer is not known",
+            CertificateError::Expired | CertificateError::ExpiredContext { .. } => "it has expired",
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
+                "it is not valid yet"
+            }
+            CertificateError::Revoked => "it is revoked",
+            _ => "it is not valid",
+        }),
+        other => other.to_string(),
+    })
+}
+
+#[cfg(not(any(feature = "tls-ring", feature = "tls-aws-lc")))]
+fn tls_failure(_: &(dyn StdError + 'static)) -> Option<String> {
+    None
+}
+
+#[cfg(all(test, any(feature = "tls-ring", feature = "tls-aws-lc")))]
+mod tests {
+    use rustls::{CertificateError, pki_types::ServerName};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+
+    /// Every cause of `error`, as it prints itself.
+    fn causes(error: &(dyn StdError + 'static)) -> String {
+        let mut causes = error.to_string();
+        let mut cause = error.source();
+        while let Some(current) = cause {
+            causes.push_str(&format!(": {current}"));
+            cause = current.source();
+        }
+
+        causes
+    }
+
+    #[tokio::test]
+    async fn the_text_a_server_closes_http2_with_is_not_shown() {
+        const TEXT: &[u8] = b"words of the server";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut frames = vec![0, 0, 0, 4, 0, 0, 0, 0, 0];
+            // GOAWAY: no stream was processed, "enhance your calm", and a text.
+            frames.extend([0, 0, 8 + TEXT.len() as u8, 7, 0, 0, 0, 0, 0]);
+            frames.extend([0, 0, 0, 0, 0, 0, 0, 11]);
+            frames.extend(TEXT);
+            socket.write_all(&frames).await.unwrap();
+
+            let mut rest = Vec::new();
+            let _ = socket.read_to_end(&mut rest).await;
+        });
+
+        let client = Client::builder(TokioExecutor::new())
+            .http2_only(true)
+            .build(HttpConnector::new());
+        let request = Request::get(format!("http://{address}/"))
+            .body(SizedBody {
+                stream: None,
+                remaining: 0,
+            })
+            .unwrap();
+        let error = client.request(request).await.unwrap_err();
+        assert!(causes(&error).contains("words of the server"));
+
+        let error = failed(&error);
+        assert_eq!(error.kind(), ErrorKind::Transport);
+        assert!(error.to_string().contains("http2 error"), "{error}");
+        assert!(!format!("{error} {error:?}").contains("words"), "{error:?}");
+    }
+
+    #[test]
+    fn a_refused_certificate_is_told_without_its_names() {
+        let refused = rustls::Error::InvalidCertificate(CertificateError::NotValidForNameContext {
+            expected: ServerName::try_from("models.internal").unwrap(),
+            presented: vec!["DnsName(\"elsewhere.example\")".to_owned()],
+        });
+        let error = failed(&io::Error::other(refused));
+
+        assert_eq!(
+            error.detail(),
+            Some("the server's certificate is not accepted: it is for another name")
+        );
+    }
+
+    #[test]
+    fn a_failure_of_the_system_is_told_as_it_is() {
+        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
+        assert_eq!(failed(&refused).detail(), Some("connection refused"));
+
+        let late = io::Error::from(io::ErrorKind::TimedOut);
+        assert_eq!(failed(&late).kind(), ErrorKind::Timeout);
+    }
 }

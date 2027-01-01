@@ -11,7 +11,7 @@ use super::wire::{
 use crate::{
     Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Part, Reasoning,
     ReasoningSource, Think, Timing, ToolCall, ToolCallDelta, Usage,
-    decode::{PartialCall, over_call_limit, settle, stops_early},
+    decode::{PartialCall, check_parts, over_call_limit, settle, stops_early},
     overflow::{error_event, server_error},
     sse::{self, Framer},
     think::ThinkSplitter,
@@ -73,6 +73,9 @@ pub struct Decoder {
     block: Option<Block>,
     text: String,
     reasoning: Vec<Reasoning>,
+    /// Where in `reasoning` the text split out of `<think>` tags is, once there is any. Kept, not
+    /// looked for: a piece may come after any number of other blocks.
+    think_at: Option<usize>,
     calls: Vec<PartialCall>,
     parts: Vec<Part>,
     finish: Option<FinishReason>,
@@ -150,6 +153,7 @@ impl Decoder {
             block: None,
             text: String::new(),
             reasoning: Vec::new(),
+            think_at: None,
             calls: Vec::new(),
             parts: Vec::new(),
             finish: None,
@@ -261,6 +265,7 @@ impl Decoder {
         // An event contributes all of its events or, on an error, none.
         let mut events = Vec::new();
         self.dispatch(&event, &mut events)?;
+        check_parts(&self.parts)?;
         out.extend(events.into_iter().map(Ok));
         Ok(())
     }
@@ -302,6 +307,15 @@ impl Decoder {
         Ok(())
     }
 
+    /// Nothing of the answer comes after its stop reason, in either mode (D35): a call there
+    /// would be one the reason says nothing about. The stop of a block still open may.
+    fn require_unfinished(&self) -> Result<(), Error> {
+        if self.finish.is_some() {
+            return Err(unsupported("a block after the stop reason"));
+        }
+        Ok(())
+    }
+
     fn message_start(&mut self, event: &Map<String, Value>) -> Result<(), Error> {
         if self.opened {
             return if self.is_strict() {
@@ -324,6 +338,7 @@ impl Decoder {
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         self.require_start()?;
+        self.require_unfinished()?;
         let index = index(event)?;
 
         if self.block.is_some() {
@@ -398,6 +413,7 @@ impl Decoder {
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         self.require_start()?;
+        self.require_unfinished()?;
         let index = index(event)?;
         let strict = self.is_strict();
         let call = self.calls.len();
@@ -516,7 +532,14 @@ impl Decoder {
             .and_then(|delta| delta.get("stop_reason"))
             .filter(|reason| !reason.is_null())
         {
-            self.finish = Some(stop_reason(reason)?);
+            let finish = stop_reason(reason)?;
+
+            // `message_delta` may come again with new counts, but what stopped the answer does not
+            // change: taking the later word would run calls the first one cut off (D47).
+            if self.finish.is_some_and(|known| known != finish) {
+                return Err(protocol("a stop reason that contradicts the one before it"));
+            }
+            self.finish = Some(finish);
         }
         if let Some(usage) = event.get(USAGE) {
             self.usage(usage);
@@ -597,16 +620,14 @@ impl Decoder {
                     piece.clone(),
                 ))),
             }
-            match self
-                .reasoning
-                .iter_mut()
-                .find(|kept| kept.source == ReasoningSource::Think)
-            {
-                Some(kept) => kept.text.push_str(&piece),
-                None => self
-                    .reasoning
-                    .push(Reasoning::new(ReasoningSource::Think, piece.clone())),
-            }
+
+            let kept = &mut self.reasoning;
+            let at = *self.think_at.get_or_insert_with(|| {
+                kept.push(Reasoning::new(ReasoningSource::Think, ""));
+                kept.len() - 1
+            });
+            self.reasoning[at].text.push_str(&piece);
+
             events.push(Event::Reasoning(Reasoning::new(
                 ReasoningSource::Think,
                 piece,

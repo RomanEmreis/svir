@@ -77,7 +77,7 @@ Enforced the same way in both modes (P8):
 
 | Situation | Outcome |
 | --- | --- |
-| Wire bytes, event bytes, or tool calls over limit | `ResponseLimit` |
+| Wire bytes, event bytes, tool calls, or parts over limit | `ResponseLimit` |
 | End of stream, or `[DONE]`, before a finish reason; end of stream before `[DONE]` | `TruncatedStream` |
 | Tool calls with duplicate or changing IDs, missing IDs or names, or non-contiguous indices | `Protocol` |
 | `tool_calls` finish without calls, or calls with a `content_filter` finish | `Protocol` |
@@ -100,7 +100,8 @@ answer's finish `ContentFilter`, even after the model's own (D35). A refusal, se
 call ID repeated on later pieces of the same call is consistent; one that changes is not (P10).
 
 Limits and their current defaults: 64 MiB of wire bytes per attempt (D32), 256 KiB per SSE
-event, and 64 tool calls per response.
+event, and 64 tool calls per response. An answer on the Messages or Responses API has at most
+16,384 parts, which is not settable (P24).
 
 ## Messages
 
@@ -110,7 +111,8 @@ so are fields added to known objects; a block type or a delta type it does not k
 `Unsupported` in strict mode and skipped in lenient mode (D55). What makes the answer ambiguous
 fails in both: a delta for a block that is not open or of the wrong type for it, a block index
 out of order. Stop reasons map to the same finishes, `refusal` to `Refusal` with the text before
-it kept, and `schema_enforcement_failed` to `SchemaMismatch` (D67). An answer that ends with
+it kept, and `schema_enforcement_failed` to `SchemaMismatch` (D67). One that contradicts the stop
+reason before it is `Protocol`, and a block after the stop reason `Unsupported` (D47). An answer that ends with
 either, or at the output limit, may stop inside a block, and its calls are cut calls (D47). The
 completion holds each thinking block with its signature, and every block in
 `parts` (D51, D54).
@@ -122,6 +124,7 @@ same modes and limits. An event type it does not know is skipped in both modes, 
 the built-in tools svir does not send; an item type or a content part type it does not know is
 `Unsupported` in strict mode and skipped in lenient mode (D61). `response.completed` is `Stop`, or
 `ToolCalls` for an answer of calls; `response.incomplete` is `Length` or `ContentFilter` by its
-reason; `response.failed` and an `error` event fail the stream as D29 and D30 say. Each reasoning
+reason; `response.failed` and an `error` event fail the stream as D29 and D30 say. A
+`response.completed` whose response says that it stopped short or failed is read as that (D47). Each reasoning
 item is one `Reasoning`, with its ID and encrypted content, and every item is in `parts` (D51,
 D59).

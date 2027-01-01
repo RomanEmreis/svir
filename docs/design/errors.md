@@ -19,7 +19,7 @@ delay (D12). svir classifies; retrying is the caller's decision, or the opt-in `
 | `Server` | no | The server reported a failure inside the stream (D29) |
 | `Unsupported` | no | A feature the adapter cannot represent; a success that is not `text/event-stream`; any other status, redirects included |
 | `ResponseLimit` | no | A byte, event, or tool-call limit was reached |
-| `Attachment` | no | An attachment could not be sent: its file could not be read or changed after the body was built, a text file is not UTF-8 or not the escaped length it declares, or an image has no media type (P13). `part()` says which attachment (D63) |
+| `Attachment` | no | An attachment could not be sent: its file could not be read, is not a regular file, or changed after the body was built, the client does not read file paths (D73), a text file is not UTF-8 or not the escaped length it declares, or an image has no media type (P13). `part()` says which attachment (D63) |
 | `Config` | no | The client configuration is invalid: the URL (P4), the source of the API key (D17), or a header (D38) |
 
 The kinds and what they mean are a public contract, serde form included (D22).
