@@ -370,12 +370,70 @@ async fn the_backend_is_chosen_before_the_layers() {
     assert_eq!(error.kind(), ErrorKind::Config);
 }
 
+/// A subscriber that keeps how the field `model` was recorded.
+#[cfg(feature = "tracing")]
+#[derive(Clone, Default)]
+struct Models(Arc<Mutex<Vec<&'static str>>>);
+
+#[cfg(feature = "tracing")]
+impl tracing::field::Visit for Models {
+    fn record_str(&mut self, field: &tracing::field::Field, _: &str) {
+        if field.name() == "model" {
+            self.0.lock().unwrap().push("string");
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, _: &dyn std::fmt::Debug) {
+        if field.name() == "model" {
+            self.0.lock().unwrap().push("plain text");
+        }
+    }
+}
+
+#[cfg(feature = "tracing")]
+impl tracing::Subscriber for Models {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("svir")
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut self.clone());
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+// One test for the layer: whether a subscriber is interested in an event is kept for the whole
+// process, so a test beside it without a subscriber could turn its events off.
 #[cfg(feature = "tracing")]
 #[tokio::test]
-async fn trace_passes_the_answer_through() {
-    let script = Script::new([pong(), Reply::status(503)]);
+async fn trace_passes_the_answer_through_and_records_the_model_as_a_string() {
+    let models = Models::default();
+    let guard = tracing::subscriber::set_default(models.clone());
+
+    let script = Script::new([pong(), Reply::status(503), Reply::sse("")]);
     let client = script.client().layer(svir::layer::Trace).build().unwrap();
+    // The caller's users may name the model. In a string, a line break is the subscriber's to
+    // escape; in plain text it would begin a line of the log.
+    let request = || Request::new("m\nforged").user("ping");
 
     assert_eq!(client.complete(request()).await.unwrap().text, "pong");
     assert!(client.complete(request()).await.is_err());
+    assert!(client.complete(request()).await.is_err());
+    drop(guard);
+
+    // The start of each call, and the response and the end of those that got one.
+    let recorded = models.0.lock().unwrap();
+    assert_eq!(recorded.len(), 8, "{recorded:?}");
+    assert!(recorded.iter().all(|how| *how == "string"), "{recorded:?}");
 }

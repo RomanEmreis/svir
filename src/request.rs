@@ -182,6 +182,10 @@ impl Schema {
 ///
 /// Built with [`Request::new`] and the methods below; the fields are public for reading, for
 /// example by a layer.
+///
+/// Its serde form, as that of [`Message`], is for what the application stores itself: a request
+/// read from JSON sent by someone else can carry a system prompt, and attachments that name any
+/// file the application can read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Request {

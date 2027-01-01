@@ -28,6 +28,7 @@ So the total length is exact before streaming starts, and the request is sent wi
 measured at, no longer encodes to the measured or declared length, or is a text file that is not
 UTF-8 fails the stream with `Attachment` (P13) instead of sending a body that disagrees with its
 `Content-Length`. When the recorded size is used up, one more read confirms the file ends there.
+What is not a regular file is refused before it is opened.
 The error says which of these it was, and which attachment, by its place in the request (D63).
 
 Files are read in blocks whose size is a multiple of 3, so base64 blocks concatenate without

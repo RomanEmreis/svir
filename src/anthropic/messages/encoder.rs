@@ -1,6 +1,6 @@
 //! A request, encoded as a Messages body.
 
-use serde::Serialize;
+use serde::{Serialize, de::IgnoredAny};
 use serde_json::Value;
 
 use crate::{
@@ -504,12 +504,17 @@ fn arguments(call: &ToolCall) -> Result<&str, Error> {
         return Ok("{}");
     }
 
-    match serde_json::from_str::<Value>(arguments) {
-        Ok(Value::Object(_)) => Ok(arguments),
-        _ => Err(unsupported(
+    // Read past, not read into a value: one takes up to a hundred times the memory of its text,
+    // and the text is the server's.
+    let is_object =
+        arguments.starts_with('{') && serde_json::from_str::<IgnoredAny>(arguments).is_ok();
+    if !is_object {
+        return Err(unsupported(
             "tool call arguments that are not a JSON object",
-        )),
+        ));
     }
+
+    Ok(arguments)
 }
 
 #[derive(Serialize)]

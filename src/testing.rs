@@ -40,6 +40,7 @@
 //! ```
 
 use std::{
+    fmt,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -47,6 +48,8 @@ use std::{
 use bytes::Bytes;
 use serde_json::Value;
 use tokio::time::Instant;
+
+use crate::http::shown;
 
 mod answer;
 mod reply;
@@ -62,7 +65,10 @@ pub use server::MockServer;
 const POLL: Duration = Duration::from_millis(5);
 
 /// A request as the scripted server received it.
-#[derive(Debug, Clone)]
+///
+/// `Debug` shows the names of its headers and not their values, but for `content-type` and
+/// `accept`: a test may run with a real API key, and its output is kept.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct Received {
     /// The method, such as `POST`.
@@ -92,6 +98,17 @@ impl Received {
     /// Fails for a body that is not JSON, such as the empty body of a model listing.
     pub fn json(&self) -> serde_json::Result<Value> {
         serde_json::from_slice(&self.body)
+    }
+}
+
+impl fmt::Debug for Received {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Received")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("headers", &shown(&self.headers))
+            .field("body", &self.body)
+            .finish()
     }
 }
 

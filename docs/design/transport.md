@@ -46,7 +46,7 @@ query, or a fragment is refused.
 An error response's body is read for the server's message, up to 64 KiB, and waited for only
 300 ms unless the kind of the error depends on it (400, 413, 422). The message is
 `error.message`, `error` when it is a string, `detail` when there is no `error` (D44), or a body
-that is not JSON. How a status maps to a kind is in [Errors](errors.md).
+that is not JSON. The credentials the request carried are withheld where it repeats them (D19). How a status maps to a kind is in [Errors](errors.md).
 
 ## Streams
 
@@ -63,7 +63,9 @@ were already buffered.
 ## Model listing
 
 Model listing returns what `GET /v1/models` reports, `id` and optional `name`, without filtering
-(O10); from the Messages API, every page of it, with `display_name` as the name (D50).
+(O10); from the Messages API, every page of it, with `display_name` as the name (D50). Layers do not
+cover it, so it has limits of its own, for all its pages together: 5 minutes, 100 pages, and 8 MiB,
+or `wire_bytes` when that is less (P23).
 
 ## Compatibility
 

@@ -7,12 +7,12 @@ use serde_json::{Map, Value};
 use super::wire::{
     ARGUMENTS, CALL_ID, CONTENT, CONTENT_INDEX, DELTA, ENCRYPTED_CONTENT, FUNCTION_CALL, ID, ITEM,
     MESSAGE, NAME, OUTPUT_INDEX, OUTPUT_TEXT, PART, REASONING, REASONING_TEXT, REFUSAL, RESPONSE,
-    SUMMARY, SUMMARY_INDEX, TEXT,
+    STATUS, SUMMARY, SUMMARY_INDEX, TEXT,
 };
 use crate::{
     Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Part, Reasoning,
     ReasoningSource, Think, Timing, ToolCall, ToolCallDelta, Usage,
-    decode::{PartialCall, over_call_limit, settle},
+    decode::{PartialCall, check_parts, over_call_limit, settle},
     overflow::{error_event, server_error},
     sse::{self, Framer},
     think::ThinkSplitter,
@@ -21,6 +21,12 @@ use crate::{
 
 /// What joins the parts of a summary, or of a reasoning item's text (D59).
 const PARAGRAPH: &str = "\n\n";
+
+/// The status of a response, or of an item, that stopped short.
+const INCOMPLETE: &str = "incomplete";
+
+/// Where a response says why it stopped short.
+const INCOMPLETE_REASON: &str = "/incomplete_details/reason";
 
 /// Reads a Responses answer stream: bytes in, events out.
 ///
@@ -79,7 +85,12 @@ pub struct Decoder {
     /// The answer came as a refusal: the text is the refusal.
     refused: bool,
     reasoning: Vec<Reasoning>,
+    /// Where in `reasoning` the text split out of `<think>` tags is, once there is any. Kept, not
+    /// looked for: a piece may come after any number of other blocks.
+    think_at: Option<usize>,
     calls: Vec<PartialCall>,
+    /// The server called one of the calls incomplete.
+    cut_call: bool,
     parts: Vec<Part>,
 }
 
@@ -160,7 +171,9 @@ impl Decoder {
             answered: false,
             refused: false,
             reasoning: Vec::new(),
+            think_at: None,
             calls: Vec::new(),
+            cut_call: false,
             parts: Vec::new(),
         }
     }
@@ -266,6 +279,7 @@ impl Decoder {
         // An event contributes all of its events or, on an error, none.
         let mut events = Vec::new();
         self.dispatch(&event, &mut events)?;
+        check_parts(&self.parts)?;
         out.extend(events.into_iter().map(Ok));
         Ok(())
     }
@@ -296,18 +310,9 @@ impl Decoder {
             }
             "response.reasoning_text.delta" => self.reasoning_delta(event, CONTENT_INDEX, events),
             "response.function_call_arguments.delta" => self.arguments_delta(event, events),
-            "response.completed" => self.done(event, End::Completed, events),
+            "response.completed" => self.completed(event, events),
             "response.incomplete" => self.done(event, End::Incomplete, events),
-            "response.failed" => Err(
-                match event
-                    .get(RESPONSE)
-                    .and_then(|response| response.get(ERROR))
-                    .filter(|error| !error.is_null())
-                {
-                    Some(error) => server_error(error),
-                    None => Error::new(ErrorKind::Server).with_detail("the response failed"),
-                },
-            ),
+            "response.failed" => Err(failed(event.get(RESPONSE))),
             ERROR => Err(server_error(&Value::Object(event.clone()))),
             // The lifecycle events between, the `.done` events whose content arrived in deltas,
             // and the event types the API adds (D61).
@@ -685,6 +690,9 @@ impl Decoder {
                     }
                 }
 
+                let status = done.and_then(|done| done.get(STATUS));
+                self.cut_call |= status.and_then(Value::as_str) == Some(INCOMPLETE);
+
                 self.parts.push(Part::ToolCall(ToolCall::new(
                     call.id.clone(),
                     call.name.clone(),
@@ -723,16 +731,14 @@ impl Decoder {
                     piece.clone(),
                 ))),
             }
-            match self
-                .reasoning
-                .iter_mut()
-                .find(|kept| kept.source == ReasoningSource::Think)
-            {
-                Some(kept) => kept.text.push_str(&piece),
-                None => self
-                    .reasoning
-                    .push(Reasoning::new(ReasoningSource::Think, piece.clone())),
-            }
+
+            let kept = &mut self.reasoning;
+            let at = *self.think_at.get_or_insert_with(|| {
+                kept.push(Reasoning::new(ReasoningSource::Think, ""));
+                kept.len() - 1
+            });
+            self.reasoning[at].text.push_str(&piece);
+
             events.push(Event::Reasoning(Reasoning::new(
                 ReasoningSource::Think,
                 piece,
@@ -753,6 +759,35 @@ impl Decoder {
         self.last_token = Some(now);
     }
 
+    /// A `response.completed`, which the response in it may contradict: it has the status of its
+    /// own that `response.incomplete` and `response.failed` would have, and that is what counts.
+    /// Otherwise calls that were cut short would be handed out to run (D47).
+    fn completed(
+        &mut self,
+        event: &Map<String, Value>,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let response = event.get(RESPONSE);
+        let status = response
+            .and_then(|response| response.get(STATUS))
+            .and_then(Value::as_str);
+
+        if reported_error(response).is_some() || matches!(status, Some("failed" | "cancelled")) {
+            return Err(failed(response));
+        }
+
+        let cut = status == Some(INCOMPLETE)
+            || response
+                .and_then(|response| response.pointer(INCOMPLETE_REASON))
+                .is_some_and(|reason| !reason.is_null());
+
+        self.done(
+            event,
+            if cut { End::Incomplete } else { End::Completed },
+            events,
+        )
+    }
+
     fn done(
         &mut self,
         event: &Map<String, Value>,
@@ -765,7 +800,7 @@ impl Decoder {
             End::Completed => FinishReason::Stop,
             End::Incomplete => {
                 match response
-                    .and_then(|response| response.pointer("/incomplete_details/reason"))
+                    .and_then(|response| response.pointer(INCOMPLETE_REASON))
                     .and_then(Value::as_str)
                 {
                     Some("max_output_tokens") => FinishReason::Length,
@@ -788,6 +823,10 @@ impl Decoder {
             FinishReason::Stop | FinishReason::Length if self.refused => FinishReason::Refusal,
             finish => finish,
         };
+        if finish == FinishReason::Stop && self.cut_call {
+            return Err(protocol("an incomplete call in a complete response"));
+        }
+
         let (finish, calls, cut_calls) =
             settle(finish, self.refused, std::mem::take(&mut self.calls))?;
         if !cut_calls.is_empty() {
@@ -812,6 +851,21 @@ impl Decoder {
 
         self.state = State::Completed;
         Ok(())
+    }
+}
+
+/// The error a response carries, if it has one: the field is null in one that did not fail.
+fn reported_error(response: Option<&Value>) -> Option<&Value> {
+    response
+        .and_then(|response| response.get(ERROR))
+        .filter(|error| !error.is_null())
+}
+
+/// The error for a response that failed.
+fn failed(response: Option<&Value>) -> Error {
+    match reported_error(response) {
+        Some(error) => server_error(error),
+        None => Error::new(ErrorKind::Server).with_detail("the response failed"),
     }
 }
 

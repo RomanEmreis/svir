@@ -147,6 +147,18 @@ pub(crate) fn attachments(request: &Request) -> impl Iterator<Item = Attachment<
         })
 }
 
+/// Fails for a request with an attachment held as a file path, which the client was told not to
+/// read (D73). Nothing of the file is looked at.
+#[cfg(feature = "client")]
+pub(crate) fn refuse_paths(request: &Request) -> Result<(), Error> {
+    let path = attachments(request).find(|(_, source, ..)| matches!(source, Source::Path(_)));
+
+    match path {
+        Some((at, ..)) => Err(at.mark(attachment("the client does not read file paths"))),
+        None => Ok(()),
+    }
+}
+
 /// Measures the attachments held as file paths, in the order the body uses them.
 #[cfg(feature = "client")]
 pub(crate) async fn measure_files<'a>(
@@ -421,7 +433,7 @@ mod files {
 
     use tokio::{fs::File, io::AsyncReadExt};
 
-    use super::{Encoding, Measured, base64_len};
+    use super::{Encoding, Measured, attachment, base64_len};
     use crate::{
         Error,
         body::{
@@ -455,6 +467,10 @@ mod files {
                 Ok(Measured { size, encoded })
             }
             (Encoding::JsonString, None) => {
+                // Looked up for what it is: the file is read to its end, and the client's own timeouts
+                // do not cover that.
+                size_of(path).await?;
+
                 let mut file = File::open(path).await.map_err(unreadable)?;
                 let mut buffer = vec![0; block.max(8 * 1024)];
                 let mut check = Utf8Check::default();
@@ -478,7 +494,14 @@ mod files {
         }
     }
 
+    /// The size of a regular file. Anything else is no attachment: a device or a pipe has no size
+    /// to hold it to, may never end, and can block the thread that opens it.
     async fn size_of(path: &Path) -> Result<u64, Error> {
-        Ok(tokio::fs::metadata(path).await.map_err(unreadable)?.len())
+        let metadata = tokio::fs::metadata(path).await.map_err(unreadable)?;
+        if !metadata.is_file() {
+            return Err(attachment("the path is not that of a regular file"));
+        }
+
+        Ok(metadata.len())
     }
 }

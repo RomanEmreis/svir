@@ -36,6 +36,7 @@ live in `tests/`, one file per area:
 | `serde_contract.rs` | The serde form of the public types, against the conformance notation |
 | `custom_backend.rs` | A client on an HTTP backend of the caller's own |
 | `body_stream.rs` | A request body read from files larger than a block |
+| `model_listing.rs` | The limits of a model listing, against `Scripted` (`testing`) |
 | `layers.rs` | The layers, against `svir::testing::Scripted` (`testing`) |
 | `lean_retry.rs` | What a client leaves out for a model that refuses it: overlapping calls, and the mark on the streams (`testing`) |
 | `tool_loop.rs` | The loop that feeds tool results back (`testing`) |

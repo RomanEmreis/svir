@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     Error, ErrorKind, date, error,
-    http::HttpResponse,
+    http::{HttpResponse, WITHHELD},
     overflow,
     wire::{CODE, ERROR, MESSAGE},
 };
@@ -33,6 +33,10 @@ const FILTERED: &str = "content_filter";
 /// validation error when it is a list of them (D44).
 const DETAIL: &str = "detail";
 const DETAIL_MESSAGE: &str = "msg";
+
+/// The shortest credential looked for in the server's words. A shorter one is a placeholder, such
+/// as a local server takes, and may be a word of the message.
+const SHORTEST_SECRET: usize = 16;
 
 /// The media type of an answer stream.
 pub(crate) const EVENT_STREAM: &str = "text/event-stream";
@@ -113,7 +117,14 @@ fn delay(value: &str, date: Option<&str>, now: SystemTime) -> Option<Duration> {
 }
 
 /// The error for a response that is not a success, with the delay its `Retry-After` asks for.
-pub(crate) fn classify(status: u16, retry_after: Option<Duration>, body: &[u8]) -> Error {
+/// `secrets` are the credentials the request carried: a server may repeat the one it refused, and
+/// its message may be shown to a user.
+pub(crate) fn classify<'a>(
+    status: u16,
+    retry_after: Option<Duration>,
+    body: &[u8],
+    secrets: impl IntoIterator<Item = &'a str>,
+) -> Error {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let reported = parsed.as_ref().and_then(|body| body.get(ERROR));
 
@@ -163,9 +174,18 @@ pub(crate) fn classify(status: u16, retry_after: Option<Duration>, body: &[u8]) 
     }
 
     match message.filter(|message| !message.is_empty()) {
-        Some(message) => error.with_server_message(message),
+        Some(message) => error.with_server_message(withhold(message, secrets)),
         None => error,
     }
+}
+
+/// `message` without the secrets in it. Each is looked for whole: a part of one, as a server that
+/// masks a key shows it, stays.
+fn withhold<'a>(message: String, secrets: impl IntoIterator<Item = &'a str>) -> String {
+    secrets
+        .into_iter()
+        .filter(|secret| secret.len() >= SHORTEST_SECRET)
+        .fold(message, |message, secret| message.replace(secret, WITHHELD))
 }
 
 /// What a body with no `error` says in its `detail`: a message, or the first of its validation
@@ -189,7 +209,7 @@ mod tests {
     use super::*;
 
     fn kind(status: u16, body: &str) -> ErrorKind {
-        classify(status, None, body.as_bytes()).kind()
+        classify(status, None, body.as_bytes(), []).kind()
     }
 
     #[test]
@@ -248,7 +268,7 @@ mod tests {
         let typed = r#"{"error":{"type":"content_filter","message":"x"}}"#;
         assert_eq!(kind(400, said), ErrorKind::Unsupported);
         assert_eq!(kind(400, typed), ErrorKind::Unsupported);
-        assert!(!classify(400, None, filtered.as_bytes()).is_retryable());
+        assert!(!classify(400, None, filtered.as_bytes(), []).is_retryable());
     }
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -321,9 +341,9 @@ mod tests {
 
     #[test]
     fn the_delay_is_on_the_error() {
-        let error = classify(429, Some(2 * SECOND), b"");
+        let error = classify(429, Some(2 * SECOND), b"", []);
         assert_eq!(error.retry_after(), Some(2 * SECOND));
-        assert_eq!(classify(429, None, b"").retry_after(), None);
+        assert_eq!(classify(429, None, b"", []).retry_after(), None);
 
         // No Retry-After is no delay, whatever the Date says.
         let dated = response(&[("date", "Sun, 06 Nov 1994 08:00:00 GMT")]);
@@ -394,21 +414,21 @@ mod tests {
 
     #[test]
     fn the_servers_words_are_kept_behind_the_accessor() {
-        let json = classify(400, None, br#"{"error":{"message":"bad field"}}"#);
+        let json = classify(400, None, br#"{"error":{"message":"bad field"}}"#, []);
         assert_eq!(json.server_message(), Some("bad field"));
-        let text = classify(404, None, b" Model not loaded\n");
+        let text = classify(404, None, b" Model not loaded\n", []);
         assert_eq!(text.server_message(), Some("Model not loaded"));
         assert_eq!(
             text.to_string(),
             "the request or the response uses something svir cannot represent: HTTP 404"
         );
-        assert_eq!(classify(500, None, b"").server_message(), None);
+        assert_eq!(classify(500, None, b"", []).server_message(), None);
     }
 
     #[test]
     fn a_detail_is_the_servers_words_when_there_is_no_error() {
         let message = |status, body: &str| {
-            classify(status, None, body.as_bytes())
+            classify(status, None, body.as_bytes(), [])
                 .server_message()
                 .map(str::to_owned)
         };
@@ -436,5 +456,33 @@ mod tests {
         assert!(is_event_stream(Some("Text/Event-Stream; charset=utf-8")));
         assert!(!is_event_stream(Some("application/json")));
         assert!(!is_event_stream(None));
+    }
+
+    #[test]
+    fn a_credential_the_server_repeats_is_withheld() {
+        let message = |body: &str, secrets: &[&str]| {
+            classify(401, None, body.as_bytes(), secrets.iter().copied())
+                .server_message()
+                .map(str::to_owned)
+        };
+        let key = "sk-0123456789abcdef";
+
+        assert_eq!(
+            message(&format!("bad key {key}, {key}"), &[key]).as_deref(),
+            Some("bad key <withheld>, <withheld>")
+        );
+        // Masked by the server, or too short to be anything but a placeholder.
+        assert_eq!(
+            message("bad key sk-01***ef", &[key]).as_deref(),
+            Some("bad key sk-01***ef")
+        );
+        assert_eq!(
+            message("lm-studio is busy", &["lm-studio"]).as_deref(),
+            Some("lm-studio is busy")
+        );
+
+        // Taken out before the message is cut to its limit, which would leave a part of it.
+        let long = format!("{}{key}", "x".repeat(4096 - 8));
+        assert!(!message(&long, &[key]).is_some_and(|message| message.contains("sk-")));
     }
 }

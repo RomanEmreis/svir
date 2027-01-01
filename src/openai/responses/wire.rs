@@ -9,6 +9,9 @@ pub(super) const SUMMARY_INDEX: &str = "summary_index";
 pub(super) const DELTA: &str = "delta";
 pub(super) const PART: &str = "part";
 
+// A response, and an output item.
+pub(super) const STATUS: &str = "status";
+
 // Output items, and their fields.
 pub(super) const MESSAGE: &str = "message";
 pub(super) const REASONING: &str = "reasoning";

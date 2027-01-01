@@ -286,6 +286,20 @@ Resolves O4. `error.server_message()` returns the server's text (bounded), so a 
 "Model not loaded". It is excluded from `Debug` and `Display`, so it does not reach logs or
 journals by accident.
 
+Two ways around that are closed:
+
+- **A transport failure can quote the server.** HTTP/2 lets a server close a connection with a text
+  of its own, and the error for it prints the text. What svir says of a failure comes only from
+  causes whose words are not the server's: once the connection is open, hyper's own description
+  and the system's. A refused certificate is told by the reason, without the names in it. The
+  HTTP/2 error code is lost with the text; reading it would take a dependency on `h2`.
+- **The message can quote the request.** A server may repeat the key it refused, and a UI may show
+  the message. The API key and the values of the caller's headers are taken out of the message of
+  an error response, each as a whole and only from 16 characters on: a shorter one is a
+  placeholder, which may be a word of the message. A key the server masked itself stays as it is.
+
+*Revised 2027-01-01, for 0.2.7.*
+
 ### D20. Raw passthrough for proxies
 
 `client.send(request)` returns the server's bytes unchanged, as a `RawStream`, after status mapping
@@ -807,8 +821,19 @@ Added to the next request, the answer is its text and its reasoning. Cut calls a
 so the server waits for no results; a caller that wants the model to go on says so in the next
 message.
 
+A server may contradict itself about how the answer ended. The word that keeps a call from running
+counts:
+
+- on the Messages API, a second stop reason other than the first is `Protocol`, and a block after
+  the stop reason is `Unsupported`, as content after the finish is on Chat Completions (D35);
+- on the Responses API, `response.completed` for a response whose own `status` is `incomplete`, or
+  that has a reason to have stopped, ends as `response.incomplete` does; one that carries an error,
+  or has the status `failed` or `cancelled`, fails as `response.failed` does. A call whose own
+  status is `incomplete`, in a response that completed, is `Protocol`.
+
 *Revised 2026-12-22, for 0.2.4: the calls of a Messages answer that ended with a refusal (D42) or
-short of its schema (D67) are cut calls too.*
+short of its schema (D67) are cut calls too. Revised 2027-01-01, for 0.2.7: of two stop reasons the
+later one counted, and only the type of the event said how a response ended.*
 
 ### D48. The lean retry can be turned off
 
@@ -1281,6 +1306,27 @@ loses what the server cached, and a user message is read as the user's words.
 
 Resolves #46.
 
+### D73. A client can be told to read no files
+
+An attachment is a path or bytes, and both have a serde form (D22), so that an application can
+store a conversation. The same form reads JSON from anyone: an application that takes a `Message`
+from a browser lets the browser name any file the process can read, and its content goes to the
+model.
+
+`ClientBuilder::attachment_paths(false)` makes a client refuse every attachment held as a path, as
+`Attachment` and before any file is looked at, on all three wire APIs. Attachments in memory are
+sent as before. It is on by default: paths are the usual way to attach a file, and stored
+conversations have them.
+
+- Leaving the path out of the serde form, or refusing it by default, would break those
+  conversations.
+- A root folder that paths have to stay in was considered. It has to answer for symbolic links, and
+  for a file exchanged between the check and the read; an application that needs it can check the
+  paths itself, and knows its folders.
+- The encoders need no switch: `encode` takes no paths, and `encode_files` is asked for by name.
+- A role is read from JSON as it is, too, `system` among them since D72. svir cannot tell who wrote
+  a message, so the docs of `Message` say what to check.
+
 ### P1. Edition 2024; MSRV 1.85
 
 For a library meant for others, the lower the better, as long as nothing newer is needed. 1.85 is
@@ -1377,10 +1423,13 @@ not sent either (D40). The exceptions are D21, and `strict: false` on the Respon
 
 ### P13. Attachment failures are their own error kind
 
-An attachment that cannot be read, no longer has its recorded size, does not encode to its
+An attachment that cannot be read, is not a regular file, no longer has its recorded size, does not encode to its
 recorded or declared length, or is a text file that is not UTF-8, fails the body stream with
 `Attachment`, which is not retryable. It is a local failure, not something the server did. The
 detail says which of these it was, and `error.part()` which attachment (D63).
+
+What is not a regular file, such as a directory, a pipe, or a device, is refused before it is
+opened: it has no size to hold it to, may never end, and can block the thread that opens it.
 
 ### P14. Admission
 
@@ -1449,6 +1498,9 @@ in bytes, which never underestimates text, with each image counted as no more th
   block that is not open, a delta of the wrong type for its block, a block index out of order, a
   block that starts before the one before it stopped. A second `message_start`, or blocks before
   the first, are `Protocol` in strict mode and read past in lenient mode, as metadata is.
+- A second stop reason other than the first is `Protocol`, and a block or a delta after the stop
+  reason `Unsupported`, in both modes (D47). The same stop reason again is not: `message_delta`
+  may come more than once, with new counts.
 - `message_stop` before a stop reason, and the end of the input before `message_stop`, are
   `TruncatedStream`.
 
@@ -1493,6 +1545,9 @@ in bytes, which never underestimates text, with each image counted as no more th
   `Refusal`, with the refusal as the text (D42). `response.incomplete` is `Length` for
   `max_output_tokens` and `ContentFilter` for `content_filter`; any other reason is
   `Unsupported`. Text and a refusal in one answer are `Protocol` in both modes, as for Chat.
+- A `response.completed` whose response says otherwise, by its `status`, its `error`, or its
+  `incomplete_details`, is read as what the response says (D47). A status that is neither, such as
+  `in_progress`, and one left out, say nothing.
 - Usage is the terminal event's `response.usage`: `input_tokens`, which counts the cached
   tokens, `output_tokens`, `total_tokens`, `output_tokens_details.reasoning_tokens`, and
   `cached_tokens` and `cache_write_tokens` of `input_tokens_details` (D68).
@@ -1531,6 +1586,33 @@ a script, over a socket or without one. It brings no dependency of its own, only
   tests on `Scripted`, so the published API is the one the suite runs on.
 - Replies, answers, and recorded requests are fixtures, not protocol data: they are
   `#[non_exhaustive]` but have no serde form (D22), like `HttpRequest`.
+
+### P23. A model listing has limits of its own
+
+A listing passes through no layer, so no `Timeout` covers it, and on the Messages API the server
+says when it ends. Comparing each cursor with the one before it stopped a page that does not move
+on, and not two that point at each other: such a listing was followed for good.
+
+- All the pages together take at most 5 minutes, 100 requests, and 8 MiB, or `wire_bytes` when that
+  is less. More is `ResponseLimit`, and the time `Timeout`.
+- It is read into types with the fields svir keeps. A JSON value takes up to a hundred times the
+  memory of its text, and `wire_bytes` is set for a stream of which little is kept (D32).
+- The limits are not settable. They are far from what a listing needs: 100 pages hold up to 100,000
+  models, and 8 MiB is 8 KiB for each of a thousand.
+
+For the same reason the Messages encoder checks that the arguments of a call are an object without
+reading them into a value: they are the server's, and go back with every later request.
+
+### P24. An answer has a limited number of parts
+
+On the Messages and Responses APIs an answer keeps its parts in wire order (D51). The wire limit
+does not hold them down: `a<think>b</think>` is 17 bytes, and the two parts it begins take about
+two hundred, so 64 MiB of it kept some 700 MiB. An answer with more than 16,384 parts is
+`ResponseLimit` in both modes.
+
+It is counted once an event is read, so one event may go past it by what it holds. It is not a
+field of `Limits`: a part is a whole block or item, or takes a tag to begin, so an answer that
+reaches the limit is tens of thousands of tokens of little but tags.
 
 ## Open
 
