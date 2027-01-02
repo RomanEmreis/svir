@@ -563,11 +563,13 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "rustls",
+ "rustls-webpki",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
+ "webpki-roots",
 ]
 
 [[package]]

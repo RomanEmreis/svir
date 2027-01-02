@@ -28,18 +28,18 @@ boxed or dispatched dynamically; the streams (`EventStream`, `RawStream`, `Hyper
 
 ## Defaults
 
-Defaults (P4): no redirects, no retries of a request that reached the server, no environment
-proxy discovery; connecting takes at most 10 seconds; the server may send nothing for at most 5
-minutes, before the headers and between pieces of the body. First-token and total limits are
-`Timeout` layers, so a long generation is not cut off by a request-wide default. Plain HTTP only
-on loopback unless `.allow_http()` says otherwise.
+Defaults (P4): no redirects, no retries of a request that reached the server, no environment proxy
+discovery; connecting, from finding the address to the end of the TLS handshake, takes at most 10
+seconds; the server may send nothing for at most 5 minutes, before the headers and between pieces of
+the body. First-token and total limits are `Timeout` layers, so a long generation is not cut off by
+a request-wide default. Plain HTTP only on loopback unless `.allow_http()` says otherwise.
 
 Every request carries the headers svir writes (`content-type` and `accept` on a POST,
 `authorization` with an API key, `anthropic-version` to the Messages API) and those the caller
 added with `.header(name, value)`, which cannot replace svir's own (D38).
 
-The base URL is accepted with or without `/v1` and trailing slashes; one with credentials, a
-query, or a fragment is refused.
+The base URL is accepted with or without `/v1` and trailing slashes; one with credentials, a query,
+a fragment, or a port that is not one is refused.
 
 ## Error responses
 

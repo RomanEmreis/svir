@@ -1,6 +1,9 @@
 //! The Messages answer stream, decoded.
 
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Map, Value};
 
@@ -11,8 +14,8 @@ use super::wire::{
 use crate::{
     Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Part, Reasoning,
     ReasoningSource, Think, Timing, ToolCall, ToolCallDelta, Usage,
-    decode::{PartialCall, check_parts, over_call_limit, settle, stops_early},
-    overflow::{error_event, server_error},
+    decode::{Gaps, PartialCall, check_parts, over_call_limit, settle, stops_early},
+    overflow::{error_event, wrapped_error},
     sse::{self, Framer},
     think::ThinkSplitter,
     wire::{ERROR, TYPE},
@@ -78,6 +81,8 @@ pub struct Decoder {
     think_at: Option<usize>,
     calls: Vec<PartialCall>,
     parts: Vec<Part>,
+    /// What lenient mode went on without.
+    gaps: Gaps,
     finish: Option<FinishReason>,
     /// The input past the cache; what the cache read and wrote is counted apart.
     input: Option<u64>,
@@ -156,6 +161,7 @@ impl Decoder {
             think_at: None,
             calls: Vec::new(),
             parts: Vec::new(),
+            gaps: Gaps::new(mode),
             finish: None,
             input: None,
             cache_read: None,
@@ -257,14 +263,21 @@ impl Decoder {
     }
 
     fn event(&mut self, data: &[u8], out: &mut Vec<Result<Event, Error>>) -> Result<(), Error> {
-        let text = sse::text(data, self.mode)?;
-        let Some(event) = sse::object(&text, self.mode)? else {
-            return Ok(());
+        let text = match sse::text(data) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(error) => {
+                self.gaps.pass(error)?;
+                String::from_utf8_lossy(data)
+            }
+        };
+        let event = match sse::object(&text) {
+            Ok(event) => event,
+            Err(error) => return self.gaps.pass(error),
         };
 
         // An event contributes all of its events or, on an error, none.
         let mut events = Vec::new();
-        self.dispatch(&event, &mut events)?;
+        self.dispatch(event, &mut events)?;
         check_parts(&self.parts)?;
         out.extend(events.into_iter().map(Ok));
         Ok(())
@@ -272,28 +285,21 @@ impl Decoder {
 
     fn dispatch(
         &mut self,
-        event: &Map<String, Value>,
+        event: Map<String, Value>,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let Some(kind) = event.get(TYPE).and_then(Value::as_str) else {
-            return if self.is_strict() {
-                Err(protocol("an event has no type"))
-            } else {
-                Ok(())
-            };
+            return self.gaps.pass(protocol("an event has no type"));
         };
 
         match kind {
-            "message_start" => self.message_start(event),
-            "content_block_start" => self.block_start(event, events),
-            "content_block_delta" => self.block_delta(event, events),
-            "content_block_stop" => self.block_stop(event, events),
-            "message_delta" => self.message_delta(event),
+            "message_start" => self.message_start(&event),
+            "content_block_start" => self.block_start(&event, events),
+            "content_block_delta" => self.block_delta(&event, events),
+            "content_block_stop" => self.block_stop(&event, events),
+            "message_delta" => self.message_delta(&event),
             "message_stop" => self.done(events),
-            ERROR => Err(match event.get(ERROR) {
-                Some(error) => server_error(error),
-                None => server_error(&Value::Object(event.clone())),
-            }),
+            ERROR => Err(wrapped_error(event)),
             // `ping`, and the event types the API adds (D55).
             _ => Ok(()),
         }
@@ -451,7 +457,12 @@ impl Decoder {
             (_, "text_delta" | "thinking_delta" | "signature_delta" | "input_json_delta") => {
                 return Err(protocol("a delta of the wrong type for its block"));
             }
-            _ if strict => return Err(unsupported("a delta type outside the protocol")),
+            // It may have carried a piece of the call's input.
+            (Kind::Tool { .. }, _) => {
+                self.gaps.pass(foreign_delta())?;
+                Shown::Nothing
+            }
+            _ if strict => return Err(foreign_delta()),
             _ => Shown::Nothing,
         };
 
@@ -663,7 +674,8 @@ impl Decoder {
         }
 
         // A refusal here stops an answer that may have calls in it, rather than being one (D42).
-        let (finish, calls, cut_calls) = settle(finish, false, std::mem::take(&mut self.calls))?;
+        let calls = std::mem::take(&mut self.calls);
+        let (finish, calls, cut_calls) = settle(finish, false, self.gaps.take(), calls)?;
         if !cut_calls.is_empty() {
             // Calls that are not to run are not part of the answer that goes back (D47).
             self.parts.retain(|part| !matches!(part, Part::ToolCall(_)));
@@ -706,6 +718,10 @@ fn stop_reason(reason: &Value) -> Result<FinishReason, Error> {
         Some(_) => Err(unsupported("a stop reason outside the protocol")),
         None => Err(protocol("a stop reason is not a string")),
     }
+}
+
+fn foreign_delta() -> Error {
+    unsupported("a delta type outside the protocol")
 }
 
 fn protocol(detail: &'static str) -> Error {

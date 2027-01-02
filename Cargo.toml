@@ -30,10 +30,10 @@ tracing = ["client", "dep:tracing"]
 testing = ["client", "tokio/net"]
 # HTTPS, through rustls with the ring provider and the webpki roots. Off by default: a build
 # takes this or `tls-aws-lc`, so only the provider it chose is compiled in.
-tls-ring = ["client", "dep:hyper-rustls", "dep:rustls", "hyper-rustls/ring", "rustls/ring", "hyper/http2", "hyper-util/http2"]
+tls-ring = ["client", "dep:hyper-rustls", "dep:rustls", "dep:rustls-webpki", "dep:webpki-roots", "hyper-rustls/ring", "rustls/ring", "hyper/http2", "hyper-util/http2"]
 # HTTPS through rustls with the aws-lc-rs provider and the webpki roots. With both on, aws-lc-rs
 # is used.
-tls-aws-lc = ["client", "dep:hyper-rustls", "dep:rustls", "hyper-rustls/aws-lc-rs", "rustls/aws_lc_rs", "hyper/http2", "hyper-util/http2"]
+tls-aws-lc = ["client", "dep:hyper-rustls", "dep:rustls", "dep:rustls-webpki", "dep:webpki-roots", "hyper-rustls/aws-lc-rs", "rustls/aws_lc_rs", "hyper/http2", "hyper-util/http2"]
 
 [dependencies]
 base64 = "0.23.1"
@@ -48,6 +48,12 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.55.0", features = ["fs", "io-util", "rt", "time"], optional = true }
 tracing = { version = "0.1.45", default-features = false, features = ["std"], optional = true }
+
+# Not used by svir itself: rustls and hyper-rustls still allow releases that trust withdrawn
+# intermediates (RUSTSEC-2026-0381, RUSTSEC-2026-0382), and these set the lowest without them. Each
+# goes once the crate above it requires that much.
+rustls-webpki = { version = "0.103.16", default-features = false, optional = true }
+webpki-roots = { version = "1.0.10", default-features = false, optional = true }
 
 [dev-dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }

@@ -5,7 +5,7 @@
 use std::{
     error::Error as StdError,
     fmt, io,
-    pin::Pin,
+    pin::{Pin, pin},
     task::{Context, Poll},
     time::Duration,
 };
@@ -18,7 +18,10 @@ use hyper::{
     header::{HeaderName, HeaderValue},
 };
 use hyper_util::{
-    client::legacy::{Client, connect::HttpConnector},
+    client::legacy::{
+        Client,
+        connect::{HttpConnector, capture_connection},
+    },
     rt::TokioExecutor,
 };
 
@@ -51,11 +54,13 @@ fn provider() -> rustls::crypto::CryptoProvider {
 /// It is what a client uses unless the builder is given another backend.
 pub struct Hyper {
     client: Client<Connector, SizedBody>,
+    connect_timeout: Duration,
 }
 
 impl Hyper {
     pub(crate) fn new(connect_timeout: Duration) -> Result<Self, Error> {
         let mut http = HttpConnector::new();
+        // Shared between the addresses of the host, so that a dead one leaves time for the rest.
         http.set_connect_timeout(Some(connect_timeout));
         http.set_nodelay(true);
         http.enforce_http(false);
@@ -76,6 +81,7 @@ impl Hyper {
 
         Ok(Self {
             client: Client::builder(TokioExecutor::new()).build(connector),
+            connect_timeout,
         })
     }
 }
@@ -119,15 +125,22 @@ impl Backend for Hyper {
                 remaining: 0,
             },
         };
-        let request = builder
+        let mut request = builder
             .body(body)
             .map_err(|_| invalid("the request is not valid"))?;
 
-        let response = self
-            .client
-            .request(request)
-            .await
-            .map_err(|error| failed(&error))?;
+        // hyper says here when it has a connection to send the request on. Until then it looks up
+        // the host, connects, and shakes hands, and nothing of the request has left.
+        let connection = capture_connection(&mut request);
+        let mut answer = pin!(self.client.request(request));
+
+        let response = match tokio::time::timeout(self.connect_timeout, answer.as_mut()).await {
+            Ok(response) => response,
+            // Connected in time. How long the answer takes is for the idle timeout.
+            Err(_) if connection.connection_metadata().is_some() => answer.await,
+            Err(_) => return Err(connect_timed_out().with_unsent()),
+        }
+        .map_err(|error| failed(&error))?;
 
         let (parts, incoming) = response.into_parts();
         let headers = parts
@@ -231,6 +244,10 @@ impl Body for SizedBody {
     }
 }
 
+fn connect_timed_out() -> Error {
+    Error::new(ErrorKind::Timeout).with_detail("connecting to the model server timed out")
+}
+
 /// Maps a hyper failure. A failure of the request body itself, such as an attachment that
 /// changed, keeps its own kind, detail, and part; a timed-out connect is a timeout; the rest is
 /// transport, described by those of its causes whose words are not the server's: they name no URL
@@ -277,7 +294,7 @@ fn failed(error: &(dyn StdError + 'static)) -> Error {
     }
 
     let mapped = if timed_out {
-        Error::new(ErrorKind::Timeout).with_detail("connecting to the model server timed out")
+        connect_timed_out()
     } else {
         Error::new(ErrorKind::Transport).with_detail(causes)
     };
@@ -390,6 +407,50 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Transport);
         assert!(error.to_string().contains("http2 error"), "{error}");
         assert!(!format!("{error} {error:?}").contains("words"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_handshake_the_server_never_answers_is_a_connect_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _open = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let client = crate::Client::openai(format!("https://{address}"))
+            .connect_timeout(Duration::from_millis(50))
+            .build()
+            .unwrap();
+        let request = crate::Request::new("m").user("hi");
+        let error = tokio::time::timeout(Duration::from_secs(10), client.complete(&request))
+            .await
+            .expect("the connect timeout ends the call")
+            .unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::Timeout);
+        assert!(error.is_unsent(), "no request reached the server");
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_is_not_a_slow_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let limit = Duration::from_millis(250);
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(2 * limit).await;
+            let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await;
+        });
+
+        let request = HttpRequest {
+            method: Method::Get,
+            url: format!("http://{address}/"),
+            headers: Vec::new(),
+            body: None,
+        };
+        let response = Hyper::new(limit).unwrap().send(request).await.unwrap();
+        assert_eq!(response.status, 204);
     }
 
     #[test]

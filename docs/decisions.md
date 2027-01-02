@@ -1349,20 +1349,27 @@ also checks it is UTF-8, or by its size when its escaped length is declared, D39
 ### P4. Hardened transport defaults
 
 No redirects, no retries of a request that reached the server, no environment proxy discovery.
-Connecting takes at most 10 seconds. The server may send nothing for at most 5 minutes, before
-the response headers and between pieces of the body; both are settable, and the idle timeout can
-be turned off. It is generous because a local model can take minutes over a long prompt;
-first-token and total limits are `Timeout` layers (D15). `text/event-stream` required. Plain HTTP
-only on loopback (`localhost` or a loopback address) unless the caller opts in with
-`.allow_http()`; a LAN model server is a legitimate reason. A caller can supply its own HTTP
-backend (D25).
+Connecting takes at most 10 seconds: finding the address, the TCP connection, and the TLS handshake
+together. Within that, the time for TCP is divided between the addresses of a host, so that a dead
+one does not use it up. A request that got no connection by then never reached the server, and is
+marked so (D16). One case is held to the limit for TCP alone: a request that hyper had put on a
+pooled connection, and moves to a new one because the server closed the first just then. The server
+may send nothing for at most 5 minutes, before the response headers and between pieces of the body;
+both are settable, and the idle timeout can be turned off. It is generous because a local model can
+take minutes over a long prompt; first-token and total limits are `Timeout` layers (D15).
+`text/event-stream` required. Plain HTTP only on loopback (`localhost` or a loopback address) unless
+the caller opts in with `.allow_http()`; a LAN model server is a legitimate reason. A caller can
+supply its own HTTP backend (D25).
 
 An error response's body is read for the server's message (D19), up to 64 KiB. It is waited for
 only briefly, 300 ms, unless the kind of the error depends on it (400, 413, 422): an error is not
 held up by a body that never comes.
 
 The base URL is accepted with or without `/v1` and trailing slashes, since both habits are common.
-A base URL with credentials, a query, or a fragment is refused.
+A base URL with credentials, a query, a fragment, or a port that is not one is refused.
+
+*Revised 2027-01-02, for 0.2.8: only the TCP connection was held to the 10 seconds, and a port past
+65535 was taken for none.*
 
 ### P5. Reasoning is both live and kept
 
@@ -1387,6 +1394,21 @@ truncation, and tool-call consistency are enforced in both modes. A chat UI can 
 partial text that arrived before such an error. Anomalies that change the answer itself fail in
 both modes, except a filtered answer, which is its own finish reason (D35).
 
+What lenient skips or replaces because it cannot be read does not say what it was: data that is not
+a JSON object, invalid UTF-8, an event of the Messages or Responses API with no type, and a delta of
+an unknown type inside a `tool_use` block. It may have been a piece of a call, whose arguments can
+be valid JSON without it. An answer that has such a gap and calls to run fails, wherever in the
+answer the gap was, with the error strict mode fails with at once: `Unsupported` for the delta,
+`Protocol` for the rest. An answer of text alone completes, and so does one whose calls are cut
+calls, which never run (D47). Unknown input that can be read, such as a key a server adds to its
+deltas, leaves no gap.
+
+Of several choices, the one seen first is read, by its index, and the others are skipped: a piece of
+another would be mixed into this one's text and calls.
+
+*Revised 2027-01-02, for 0.2.8: a call with a gap in it was handed out to run, and the first choice
+of each chunk was read, whatever its index.*
+
 ### P9. The outcome does not depend on chunking
 
 Events are delivered in wire order, and an error after every event decoded before it, even within
@@ -1396,9 +1418,10 @@ error.
 
 ### P10. A tool-call ID may repeat, but not change
 
-Repeating a call's `id` on later pieces of the same call is consistent and loses nothing, so it
-is accepted rather than risking a rejected answer from a server that does it. An `id` that differs
-from the one already seen for that index is `Protocol`.
+Repeating a call's `id` on later pieces of the same call is consistent and loses nothing, so it is
+accepted rather than risking a rejected answer from a server that does it. An `id` that differs from
+the one already seen for that index is `Protocol`. So is a finished call of the Responses API that
+says otherwise than its stream did (P21).
 
 ### P11. The body carries what the request sets, and nothing implied
 
@@ -1539,6 +1562,13 @@ in bytes, which never underestimates text, with each image counted as no more th
   and `function_call` (`call_id` and `name` from the item,
   `response.function_call_arguments.delta`; its arguments are the pieces joined, or the
   finished item's when none came).
+- A finished call that contradicts what streamed is `Protocol` in both modes: another `call_id`,
+  another name, or other arguments, where the finished item has them. Arguments are compared as
+  JSON, since a server may write them anew with other spacing, and the call keeps what streamed;
+  those longer than one event may be are compared as text, since JSON takes many times its size in
+  memory.
+- A message that streamed nothing is read from the finished item, part by part, as if it had
+  streamed. Text that did stream is not compared with the finished item.
 - Each content part of a message is its own text part. Live reasoning puts the blank line that
   joins two summary parts before the second, so the pieces add up to the text kept.
 - `response.completed` is `Stop`, an answer of calls `ToolCalls` (D45), and a refusal
@@ -1560,6 +1590,9 @@ in bytes, which never underestimates text, with each image counted as no more th
   `Protocol` in strict mode and read past in lenient mode, as metadata is. An item still open
   at the end is `Protocol`, unless the answer stopped short (`Length` or `ContentFilter`).
 - The end of the input before the answer ends is `TruncatedStream`.
+
+*Revised 2027-01-02, for 0.2.8: a finished call was not compared with its stream, and the text or
+the refusal of a message that did not stream was lost.*
 
 ### P22. The `testing` feature
 

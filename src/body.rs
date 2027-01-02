@@ -117,7 +117,19 @@ impl Body {
     /// # Ok::<(), svir::Error>(())
     /// ```
     pub fn into_bytes(self) -> Result<Bytes, Error> {
-        let mut out = Vec::with_capacity(usize::try_from(self.length).unwrap_or(0));
+        // Room for what is in memory already. A path is refused below, and its file may be larger
+        // than any memory there is.
+        let length = self.segments.iter().map(|segment| match segment {
+            Segment::Bytes(bytes) => bytes.len() as u64,
+            Segment::Data {
+                source: Source::Bytes(_),
+                encoded,
+                ..
+            } => *encoded,
+            Segment::Data { .. } => 0,
+        });
+        let mut out = Vec::with_capacity(usize::try_from(length.sum::<u64>()).unwrap_or(0));
+
         for segment in self.segments {
             match segment {
                 Segment::Bytes(bytes) => out.extend_from_slice(&bytes),
@@ -170,4 +182,33 @@ pub(crate) fn not_declared() -> Error {
 #[cfg(feature = "client")]
 pub(crate) fn unreadable(source: std::io::Error) -> Error {
     attachment("the file could not be read").with_source(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_body_with_a_path_is_refused_before_memory_is_taken_for_it() {
+        let size = 1 << 63;
+        let body = Body::new(
+            vec![Segment::Data {
+                source: Source::Path("huge.png".into()),
+                size,
+                encoded: size,
+                encoding: Encoding::Base64,
+                at: At {
+                    message: 0,
+                    part: 1,
+                },
+                declared: false,
+            }],
+            size,
+            1024,
+        );
+
+        let error = body.into_bytes().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Attachment);
+        assert_eq!(error.part(), Some((0, 1)));
+    }
 }

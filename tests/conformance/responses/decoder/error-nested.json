@@ -1,0 +1,18 @@
+{
+  "description": "An error event that wraps its error in `error`, with no `event: error` line before it: the message is the server's (D29).",
+  "chunks": [
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\",\"message\":\"quota gone\"}}\n\n"
+  ],
+  "strides": [
+    1,
+    3,
+    8192
+  ],
+  "expect": {
+    "strict": {
+      "error": "server",
+      "message": "quota gone"
+    },
+    "lenient": "same"
+  }
+}

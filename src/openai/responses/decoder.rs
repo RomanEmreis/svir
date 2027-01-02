@@ -1,6 +1,9 @@
 //! The Responses answer stream, decoded.
 
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Map, Value};
 
@@ -12,8 +15,8 @@ use super::wire::{
 use crate::{
     Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Part, Reasoning,
     ReasoningSource, Think, Timing, ToolCall, ToolCallDelta, Usage,
-    decode::{PartialCall, check_parts, over_call_limit, settle},
-    overflow::{error_event, server_error},
+    decode::{Gaps, PartialCall, check_parts, over_call_limit, settle},
+    overflow::{error_event, server_error, wrapped_error},
     sse::{self, Framer},
     think::ThinkSplitter,
     wire::{ERROR, TYPE},
@@ -91,6 +94,8 @@ pub struct Decoder {
     calls: Vec<PartialCall>,
     /// The server called one of the calls incomplete.
     cut_call: bool,
+    /// What lenient mode went on without.
+    gaps: Gaps,
     parts: Vec<Part>,
 }
 
@@ -114,6 +119,9 @@ enum Kind {
         /// The content part streaming now: its index, what it is, and how many parts the answer
         /// had when it started, so that the parts after them are its own.
         content: Option<Content>,
+        /// How many parts the answer had when the message started: with no more at its end, none
+        /// of it streamed.
+        first_part: usize,
     },
     Reasoning {
         id: String,
@@ -174,6 +182,7 @@ impl Decoder {
             think_at: None,
             calls: Vec::new(),
             cut_call: false,
+            gaps: Gaps::new(mode),
             parts: Vec::new(),
         }
     }
@@ -271,14 +280,21 @@ impl Decoder {
     }
 
     fn event(&mut self, data: &[u8], out: &mut Vec<Result<Event, Error>>) -> Result<(), Error> {
-        let text = sse::text(data, self.mode)?;
-        let Some(event) = sse::object(&text, self.mode)? else {
-            return Ok(());
+        let text = match sse::text(data) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(error) => {
+                self.gaps.pass(error)?;
+                String::from_utf8_lossy(data)
+            }
+        };
+        let event = match sse::object(&text) {
+            Ok(event) => event,
+            Err(error) => return self.gaps.pass(error),
         };
 
         // An event contributes all of its events or, on an error, none.
         let mut events = Vec::new();
-        self.dispatch(&event, &mut events)?;
+        self.dispatch(event, &mut events)?;
         check_parts(&self.parts)?;
         out.extend(events.into_iter().map(Ok));
         Ok(())
@@ -286,34 +302,30 @@ impl Decoder {
 
     fn dispatch(
         &mut self,
-        event: &Map<String, Value>,
+        event: Map<String, Value>,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let Some(kind) = event.get(TYPE).and_then(Value::as_str) else {
-            return if self.is_strict() {
-                Err(protocol("an event has no type"))
-            } else {
-                Ok(())
-            };
+            return self.gaps.pass(protocol("an event has no type"));
         };
 
         match kind {
             "response.created" => self.created(),
-            "response.output_item.added" => self.item_added(event, events),
-            "response.output_item.done" => self.item_done(event, events),
-            "response.content_part.added" => self.content_added(event, events),
-            "response.content_part.done" => self.content_done(event, events),
-            "response.output_text.delta" => self.message_delta(event, ContentKind::Text, events),
-            "response.refusal.delta" => self.message_delta(event, ContentKind::Refusal, events),
+            "response.output_item.added" => self.item_added(&event, events),
+            "response.output_item.done" => self.item_done(&event, events),
+            "response.content_part.added" => self.content_added(&event, events),
+            "response.content_part.done" => self.content_done(&event, events),
+            "response.output_text.delta" => self.message_delta(&event, ContentKind::Text, events),
+            "response.refusal.delta" => self.message_delta(&event, ContentKind::Refusal, events),
             "response.reasoning_summary_text.delta" => {
-                self.reasoning_delta(event, SUMMARY_INDEX, events)
+                self.reasoning_delta(&event, SUMMARY_INDEX, events)
             }
-            "response.reasoning_text.delta" => self.reasoning_delta(event, CONTENT_INDEX, events),
-            "response.function_call_arguments.delta" => self.arguments_delta(event, events),
-            "response.completed" => self.completed(event, events),
-            "response.incomplete" => self.done(event, End::Incomplete, events),
+            "response.reasoning_text.delta" => self.reasoning_delta(&event, CONTENT_INDEX, events),
+            "response.function_call_arguments.delta" => self.arguments_delta(&event, events),
+            "response.completed" => self.completed(&event, events),
+            "response.incomplete" => self.done(&event, End::Incomplete, events),
             "response.failed" => Err(failed(event.get(RESPONSE))),
-            ERROR => Err(server_error(&Value::Object(event.clone()))),
+            ERROR => Err(wrapped_error(event)),
             // The lifecycle events between, the `.done` events whose content arrived in deltas,
             // and the event types the API adds (D61).
             _ => Ok(()),
@@ -361,7 +373,10 @@ impl Decoder {
         let string = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
 
         let kind = match item.get(TYPE).and_then(Value::as_str) {
-            Some(MESSAGE) => Kind::Message { content: None },
+            Some(MESSAGE) => Kind::Message {
+                content: None,
+                first_part: self.parts.len(),
+            },
             Some(REASONING) => Kind::Reasoning {
                 id: string(ID).to_owned(),
                 summary: Vec::new(),
@@ -407,8 +422,7 @@ impl Decoder {
         match self.item.take() {
             Some(item) if item.index == index => {
                 let done = event.get(ITEM).and_then(Value::as_object);
-                self.close(item.kind, done, events);
-                Ok(())
+                self.close(item.kind, done, events)
             }
             _ => Err(protocol("a done for an item that is not open")),
         }
@@ -443,7 +457,7 @@ impl Decoder {
             (Kind::Message { .. }, Some(OUTPUT_TEXT)) => ContentKind::Text,
             (Kind::Message { .. }, Some(REFUSAL)) => ContentKind::Refusal,
             (Kind::Call(_), _) => return Err(wrong_type()),
-            _ if strict => return Err(unsupported("a content part type outside the protocol")),
+            _ if strict => return Err(foreign_part()),
             (Kind::Message { .. }, _) => ContentKind::Skipped,
             _ => return Ok(()),
         };
@@ -459,7 +473,9 @@ impl Decoder {
     ) -> Result<(), Error> {
         let index = content_index(event)?;
         let open = match self.open_item(event)? {
-            Kind::Message { content } => content.as_ref().is_some_and(|open| open.index == index),
+            Kind::Message { content, .. } => {
+                content.as_ref().is_some_and(|open| open.index == index)
+            }
             _ => false,
         };
         if open {
@@ -479,7 +495,7 @@ impl Decoder {
 
         let first_part = self.parts.len();
         if let Some(Item {
-            kind: Kind::Message { content },
+            kind: Kind::Message { content, .. },
             ..
         }) = self.item.as_mut()
         {
@@ -495,7 +511,7 @@ impl Decoder {
     /// Ends the content part streaming now, if there is one.
     fn end_content(&mut self, events: &mut Vec<Event>) {
         if let Some(Item {
-            kind: Kind::Message { content },
+            kind: Kind::Message { content, .. },
             ..
         }) = self.item.as_mut()
         {
@@ -527,7 +543,7 @@ impl Decoder {
 
         let current = match self.open_item(event)? {
             Kind::Skipped => return Ok(()),
-            Kind::Message { content } => content
+            Kind::Message { content, .. } => content
                 .as_ref()
                 .filter(|content| content.index == index)
                 .map(|content| (content.kind, content.first_part)),
@@ -545,6 +561,17 @@ impl Decoder {
             }
         };
 
+        self.message_piece(kind, piece, first_part, events)
+    }
+
+    /// A piece of text or of a refusal, for the content part whose parts start at `first_part`.
+    fn message_piece(
+        &mut self,
+        kind: ContentKind,
+        piece: &str,
+        first_part: usize,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
         if piece.is_empty() {
             return Ok(());
         }
@@ -638,9 +665,48 @@ impl Decoder {
         Ok(())
     }
 
+    /// The content of a message none of which streamed, from the finished item.
+    fn finished_message(
+        &mut self,
+        done: Option<&Map<String, Value>>,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let content = done
+            .and_then(|done| done.get(CONTENT))
+            .and_then(Value::as_array);
+
+        for (index, part) in (0..).zip(content.into_iter().flatten()) {
+            let (kind, key) = match part.get(TYPE).and_then(Value::as_str) {
+                Some(OUTPUT_TEXT) => (ContentKind::Text, TEXT),
+                Some(REFUSAL) => (ContentKind::Refusal, REFUSAL),
+                _ if self.is_strict() => return Err(foreign_part()),
+                _ => continue,
+            };
+            let text = part.get(key).and_then(Value::as_str).unwrap_or_default();
+            let first_part = self.parts.len();
+
+            self.message_piece(kind, text, first_part, events)?;
+            self.ended(
+                Some(Content {
+                    index,
+                    kind,
+                    first_part,
+                }),
+                events,
+            );
+        }
+        Ok(())
+    }
+
     /// Ends an item: what it was goes into the answer. `done` is the finished item, when the
-    /// server sent it.
-    fn close(&mut self, kind: Kind, done: Option<&Map<String, Value>>, events: &mut Vec<Event>) {
+    /// server sent it: what did not stream is read from it, and it may not contradict a call that
+    /// did.
+    fn close(
+        &mut self,
+        kind: Kind,
+        done: Option<&Map<String, Value>>,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
         let string = |key: &str| {
             done.and_then(|done| done.get(key))
                 .and_then(Value::as_str)
@@ -648,14 +714,21 @@ impl Decoder {
         };
 
         match kind {
-            Kind::Message { content } => self.ended(content, events),
+            Kind::Message {
+                content,
+                first_part,
+            } => {
+                self.ended(content, events);
+                if self.parts.len() == first_part {
+                    self.finished_message(done, events)?;
+                }
+            }
             Kind::Reasoning {
                 id,
                 mut summary,
                 mut text,
                 encrypted,
             } => {
-                // What did not stream is read from the finished item.
                 if summary.iter().all(String::is_empty) {
                     summary = texts(done, SUMMARY);
                 }
@@ -679,14 +752,21 @@ impl Decoder {
                 self.parts.push(Part::Reasoning(reasoning));
             }
             Kind::Call(mut call) => {
-                // What did not arrive at the start, or in pieces, is read from the finished item.
                 for (kept, key) in [
                     (&mut call.arguments, ARGUMENTS),
                     (&mut call.id, CALL_ID),
                     (&mut call.name, NAME),
                 ] {
+                    let Some(finished) = string(key) else {
+                        continue;
+                    };
+
                     if kept.is_empty() {
-                        kept.push_str(string(key).unwrap_or_default());
+                        kept.push_str(finished);
+                    } else if kept != finished
+                        && !(key == ARGUMENTS && self.same_json(kept, finished))
+                    {
+                        return Err(protocol("a finished call that contradicts what streamed"));
                     }
                 }
 
@@ -702,6 +782,17 @@ impl Decoder {
             }
             Kind::Skipped => {}
         }
+        Ok(())
+    }
+
+    /// Whether `streamed` and `finished` are the same JSON, written differently: a server may write
+    /// the finished arguments anew. Read as JSON, a text takes many times its size, and `finished`
+    /// came within one event: a longer `streamed` is not read.
+    fn same_json(&self, streamed: &str, finished: &str) -> bool {
+        let json = |text: &str| serde_json::from_str::<Value>(text).ok();
+
+        streamed.len() <= self.limits.event_bytes
+            && json(finished).is_some_and(|finished| json(streamed) == Some(finished))
     }
 
     /// A piece of text, or of reasoning split out of it, from the content part whose parts start
@@ -815,7 +906,7 @@ impl Decoder {
             if !matches!(finish, FinishReason::Length | FinishReason::ContentFilter) {
                 return Err(protocol("an item was still open when the response ended"));
             }
-            self.close(item.kind, None, events);
+            self.close(item.kind, None, events)?;
         }
 
         // A refusal is the answer however the model stopped, unless a filter stopped it (D42).
@@ -827,8 +918,8 @@ impl Decoder {
             return Err(protocol("an incomplete call in a complete response"));
         }
 
-        let (finish, calls, cut_calls) =
-            settle(finish, self.refused, std::mem::take(&mut self.calls))?;
+        let calls = std::mem::take(&mut self.calls);
+        let (finish, calls, cut_calls) = settle(finish, self.refused, self.gaps.take(), calls)?;
         if !cut_calls.is_empty() {
             // Calls the output limit cut off are not part of the answer that goes back (D47).
             self.parts.retain(|part| !matches!(part, Part::ToolCall(_)));
@@ -917,6 +1008,10 @@ fn delta(event: &Map<String, Value>) -> Result<&str, Error> {
         .get(DELTA)
         .and_then(Value::as_str)
         .ok_or_else(|| protocol("a delta without its text"))
+}
+
+fn foreign_part() -> Error {
+    unsupported("a content part type outside the protocol")
 }
 
 fn wrong_type() -> Error {

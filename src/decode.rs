@@ -15,7 +15,9 @@ const PARTS: usize = 16 * 1024;
 ///
 /// Lenient skips unknown input and tolerates inconsistent metadata, for a caller that prefers a
 /// partial answer to an error. Neither mode relaxes limits, truncation, or tool-call
-/// consistency, nor anything else that could make the answer or a call wrong.
+/// consistency, nor anything else that could make the answer or a call wrong: when something in
+/// an answer could not be read, it may have been a piece of a call, so an answer with calls then
+/// fails in lenient mode too.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -123,6 +125,38 @@ impl Limits {
     }
 }
 
+/// What an answer lost on the way: input that could not be read, and may have been a piece of a call
+/// (P8).
+///
+/// Lenient mode goes on without it, since a text is still worth showing, and keeps the error that
+/// strict mode fails with: [`settle`] fails the answer with it if there are calls to run.
+#[derive(Debug)]
+pub(crate) struct Gaps {
+    mode: Mode,
+    first: Option<Error>,
+}
+
+impl Gaps {
+    pub(crate) fn new(mode: Mode) -> Self {
+        Self { mode, first: None }
+    }
+
+    /// Goes on after `error` in lenient mode; fails with it in strict mode.
+    pub(crate) fn pass(&mut self, error: Error) -> Result<(), Error> {
+        if self.mode == Mode::Strict {
+            return Err(error);
+        }
+
+        self.first.get_or_insert(error);
+        Ok(())
+    }
+
+    /// The error of the first gap, if there is one, for [`settle`].
+    pub(crate) fn take(&mut self) -> Option<Error> {
+        self.first.take()
+    }
+}
+
 /// A tool call as it arrived: its ID, name, and arguments, each empty if it never came.
 #[derive(Debug, Default)]
 pub(crate) struct PartialCall {
@@ -133,15 +167,24 @@ pub(crate) struct PartialCall {
 
 /// The calls of an answer that finished for `finish`, in order, checked: the finish they make,
 /// the calls to run, and the calls that are not to run, since the answer stopped short of them.
-/// `refused` says the answer is a refusal that calls may not join (D42).
+/// `refused` says the answer is a refusal that calls may not join (D42), and `lost` is the error of
+/// the first of its [`Gaps`].
 pub(crate) fn settle(
     finish: FinishReason,
     refused: bool,
+    lost: Option<Error>,
     partial: Vec<PartialCall>,
 ) -> Result<(FinishReason, Vec<ToolCall>, Vec<ToolCallDelta>), Error> {
     // An early stop may have cut any call short, even before its ID or name arrived: none is
     // executable, and each is kept as far as it arrived (D47).
     let cut = !refused && stops_early(finish);
+
+    // What could not be read does not say what it was: it may have been a piece of any call, whose
+    // arguments can be valid JSON without it (P8).
+    if let Some(error) = lost.filter(|_| !cut && !partial.is_empty()) {
+        return Err(error);
+    }
+
     let mut ids = HashSet::new();
     let mut calls = Vec::with_capacity(partial.len());
     let mut cut_calls = Vec::new();
