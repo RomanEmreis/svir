@@ -187,14 +187,31 @@ with LM Studio 0.4.26+4, 14 of 16 pass, and the same two fail.
 `responses/decoder/lmstudio-tools.sse` is a Qwen3.8 call, and `lmstudio-limit.sse` an answer cut
 off at the output limit.
 
-The other decoder fixtures are written from the API's documented event shapes.
-
 ### 5.2 Azure OpenAI
 
 Run on 2026-12-23 through `tests/live.rs` with `SVIR_API=responses`: 13 of 14 tests pass. A tool
 loop completes with tools sent as `strict: false`, a strict tool is called with arguments that fit,
 and a request for a JSON schema is answered with JSON that fits it. The test that failed asked for
 8 output tokens and got a 400, below the least the API takes (2.1); it asks for 16 now.
+
+### 5.3 llama.cpp
+
+Observed on 2027-01-02 at `/v1/responses`, `llama-server` build 13368 (7b923e60a), serving a tiny
+test model, with a grammar for the shape of the answer:
+
+- An item is not done before the next one is added. With reasoning and a text, the `message` is
+  added while the `reasoning` item is open, and both `response.output_item.done` come after the last
+  delta, in the order of their indexes. Its code does the same before and between calls; no answer
+  with calls was recorded. Reported as
+  [ggml-org/llama.cpp#34685](https://github.com/ggml-org/llama.cpp/issues/34685).
+- Reasoning is a `reasoning` item with an empty `summary`, an empty `encrypted_content`, and its
+  text as `reasoning_text` content, streamed as `response.reasoning_text.delta`.
+- An answer cut off at `max_output_tokens` ends with `response.incomplete` and that reason. One that
+  fills the context has the reason `context_limit`, where Chat Completions on the same server
+  finishes with `length`.
+- Events have no `sequence_number`. Usage has no `output_tokens_details`.
+
+`responses/decoder/llama-cpp.sse` is an answer of reasoning and a text.
 
 ## 6. Model listing
 

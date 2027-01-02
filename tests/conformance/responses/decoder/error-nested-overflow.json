@@ -1,0 +1,18 @@
+{
+  "description": "An error event that wraps an overflow in `error` is a context overflow (D30).",
+  "chunks": [
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"error\",\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too many tokens\"}}\n\n"
+  ],
+  "strides": [
+    1,
+    3,
+    8192
+  ],
+  "expect": {
+    "strict": {
+      "error": "context_overflow",
+      "message": "too many tokens"
+    },
+    "lenient": "same"
+  }
+}

@@ -5,6 +5,57 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## 0.2.8
+
+### Changed
+
+* **`connect_timeout` covers all of connecting**: finding the address and the TLS
+  handshake, and not the TCP connection alone (P4). A server that accepted the
+  connection and never finished the handshake held a call for the idle timeout,
+  5 minutes by default. It now fails as any connection that timed out, marked as
+  unsent, so `Retry::connect` tries again.
+
+### Fixed
+
+* **Lenient mode no longer hands out a call that may have lost a piece** (P8). An
+  event that is not JSON, or has no type, invalid UTF-8, and an unknown delta
+  inside a call were skipped or replaced, and the arguments could be valid JSON
+  without them: `/tmp` for `/tmp/build`. An answer with calls and such a gap now
+  fails, with the error strict mode has for it. An answer of text alone completes
+  as before.
+* **Lenient mode keeps to one choice** of a Chat Completions answer that has
+  several, the one it saw first. Pieces of the others were added to its text and
+  its calls (P8).
+* **A finished call of the Responses API that contradicts its stream fails** with
+  `Protocol`, in both modes: another ID, another name, or other arguments. The
+  call that streamed was handed out without a word (P21).
+* **Text or a refusal that the Responses API sends only in the finished message**
+  is the answer. It was lost, and the answer completed with no text (P21).
+* **An answer whose blocks overlap is read**, on the Responses and Messages APIs
+  and in both modes. llama.cpp starts the next block before it ends the one
+  before, and every such answer, reasoning and a text or several calls, failed
+  with `Protocol` (P19, P21).
+* **`context_limit` of the Responses API**, which llama.cpp reports when the
+  context is full, finishes the answer with `Length`. It was `Unsupported`, and
+  the answer was lost (P21).
+* **An `error` event of the Responses API that wraps its error** in `error` keeps
+  the server's message, and an overflow in it is `ContextOverflow` (D29, D30).
+* **A base URL with a port past 65535 is refused** with `Config`. The request went
+  to port 80 or 443 instead.
+* **`Duration::MAX` is no limit** for `idle_timeout` and the `Timeout` layers, which
+  panicked.
+* **A key file is held to 4 KiB by what is read of it**, a pipe or a device
+  included, whose size says nothing.
+* **`Body::into_bytes` refuses an attachment held as a path** before it takes memory
+  for the body. A very large file ended the process.
+
+### Security
+
+* **The TLS features require `webpki-roots` 1.0.10 and `rustls-webpki` 0.103.16**,
+  which no longer trust withdrawn intermediates (RUSTSEC-2026-0381,
+  RUSTSEC-2026-0382). An application with an older lock file could update svir
+  and keep the releases before them.
+
 ## 0.2.7
 
 ### Added

@@ -1,6 +1,7 @@
 //! The Chat Completions answer stream, decoded.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     time::{Duration, Instant},
 };
@@ -14,7 +15,7 @@ use super::wire::{
 use crate::{
     Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Reasoning, ReasoningSource,
     Think, Timing, ToolCallDelta, Usage,
-    decode::{PartialCall, over_call_limit, settle},
+    decode::{Gaps, PartialCall, over_call_limit, settle},
     overflow::{error_event, server_error},
     sse::{self, Framer},
     think::ThinkSplitter,
@@ -60,9 +61,13 @@ pub struct Decoder {
     last_token: Option<Duration>,
     id: Option<String>,
     model: Option<String>,
+    /// The index of the choice being read, once one that has an index came.
+    choice: Option<u64>,
     text: String,
     reasoning: Vec<Reasoning>,
     calls: BTreeMap<u64, PartialCall>,
+    /// What lenient mode went on without.
+    gaps: Gaps,
     finish: Option<FinishReason>,
     /// An asynchronous content filter blocked something it had let through: the answer's finish
     /// is `ContentFilter`, whatever the model's own.
@@ -99,9 +104,11 @@ impl Decoder {
             last_token: None,
             id: None,
             model: None,
+            choice: None,
             text: String::new(),
             reasoning: Vec::new(),
             calls: BTreeMap::new(),
+            gaps: Gaps::new(mode),
             finish: None,
             filtered: false,
             answered: false,
@@ -201,12 +208,19 @@ impl Decoder {
     }
 
     fn event(&mut self, data: &[u8], out: &mut Vec<Result<Event, Error>>) -> Result<(), Error> {
-        let text = sse::text(data, self.mode)?;
+        let text = match sse::text(data) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(error) => {
+                self.gaps.pass(error)?;
+                String::from_utf8_lossy(data)
+            }
+        };
         if text.trim() == "[DONE]" {
             return self.done(out);
         }
-        let Some(chunk) = sse::object(&text, self.mode)? else {
-            return Ok(());
+        let chunk = match sse::object(&text) {
+            Ok(chunk) => chunk,
+            Err(error) => return self.gaps.pass(error),
         };
 
         // A chunk contributes all of its events or, on an error, none.
@@ -226,9 +240,12 @@ impl Decoder {
             return Ok(());
         }
 
+        let choices = chunk.get(CHOICES).and_then(Value::as_array);
+        let choice = choices.and_then(|choices| self.own_choice(choices));
+
         // Azure's asynchronous filter vets text it already streamed, in annotations. One carries
         // nothing of the answer, and its empty id and model are not the stream's.
-        let annotation = annotation(chunk);
+        let annotation = choice.and_then(annotation);
         if annotation.is_none() {
             self.metadata(chunk)?;
         }
@@ -237,26 +254,25 @@ impl Decoder {
             self.usage(usage)?;
         }
 
-        let choices = match chunk.get(CHOICES) {
-            Some(Value::Array(choices)) => choices,
-            _ if self.is_strict() => return Err(protocol("a chunk has no choices array")),
-            _ => return Ok(()),
-        };
-
-        let Some(choice) = choices.first() else {
-            if self.is_strict() && (self.finish.is_none() || self.usage.is_none()) {
-                return Err(protocol("an empty choices array before the finish reason"));
+        if self.is_strict() {
+            match choices.map(Vec::as_slice) {
+                None => return Err(protocol("a chunk has no choices array")),
+                Some([]) if self.finish.is_none() || self.usage.is_none() => {
+                    return Err(protocol("an empty choices array before the finish reason"));
+                }
+                Some([]) => {}
+                Some([only]) if choice_index(only) == Some(0) => {}
+                Some(_) => {
+                    return Err(unsupported(
+                        "more than one choice, or a choice other than 0",
+                    ));
+                }
             }
+        }
+
+        let Some(choice) = choice else {
             return Ok(());
         };
-
-        if self.is_strict()
-            && (choices.len() != 1 || choice.get(INDEX).and_then(Value::as_u64) != Some(0))
-        {
-            return Err(unsupported(
-                "more than one choice, or a choice other than 0",
-            ));
-        }
 
         if let Some(annotation) = annotation {
             return self.annotation(annotation);
@@ -271,6 +287,18 @@ impl Decoder {
             _ if self.is_strict() => Err(protocol("a choice is not an object")),
             _ => Ok(()),
         }
+    }
+
+    /// The choice of a chunk that is the answer's: the one seen first, and from then on the one
+    /// with its index, or with none. Pieces of another would be mixed into this one's calls (P8).
+    fn own_choice<'a>(&mut self, choices: &'a [Value]) -> Option<&'a Value> {
+        let own = choices.iter().find(|choice| {
+            let index = choice_index(choice);
+            self.choice.is_none() || index.is_none() || index == self.choice
+        })?;
+
+        self.choice = self.choice.or(choice_index(own));
+        Some(own)
     }
 
     fn metadata(&mut self, chunk: &Map<String, Value>) -> Result<(), Error> {
@@ -565,7 +593,7 @@ impl Decoder {
             }
             partial.push(call);
         }
-        let (finish, calls, cut_calls) = settle(finish, self.refused, partial)?;
+        let (finish, calls, cut_calls) = settle(finish, self.refused, self.gaps.take(), partial)?;
 
         let mut events = Vec::new();
         if let Some((reasoning, tail)) = self.think.as_mut().and_then(ThinkSplitter::flush) {
@@ -606,22 +634,16 @@ fn is_prompt_report(chunk: &Map<String, Value>) -> bool {
         && matches!(chunk.get(CHOICES), Some(Value::Array(choices)) if choices.is_empty())
 }
 
-/// The choice of a chunk that annotates text already sent: one with the offsets of what it
-/// vetted, and no delta.
-fn annotation(chunk: &Map<String, Value>) -> Option<&Map<String, Value>> {
-    let Some(Value::Array(choices)) = chunk.get(CHOICES) else {
-        return None;
-    };
+/// The index a choice says it has.
+fn choice_index(choice: &Value) -> Option<u64> {
+    choice.get(INDEX).and_then(Value::as_u64)
+}
 
-    match choices.first() {
-        Some(Value::Object(choice))
-            if choice.contains_key("content_filter_offsets")
-                && present(choice, DELTA).is_none() =>
-        {
-            Some(choice)
-        }
-        _ => None,
-    }
+/// A choice that annotates text already sent: one with the offsets of what it vetted, and no delta.
+fn annotation(choice: &Value) -> Option<&Map<String, Value>> {
+    choice.as_object().filter(|choice| {
+        choice.contains_key("content_filter_offsets") && present(choice, DELTA).is_none()
+    })
 }
 
 /// Whether a content filter's results block anything: a category, or a blocklist, marked

@@ -1,0 +1,38 @@
+{
+  "description": "Recorded from llama.cpp: the message is added while the reasoning is open, and both are done at the end.",
+  "file": "llama-cpp.sse",
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "Hi there",
+        "reasoning": [
+          {
+            "source": "encrypted",
+            "text": "hm",
+            "id": "rs_RKh7a4yGE6u48iXdJbVhZRj5yDK5zmze"
+          }
+        ],
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "hm",
+              "id": "rs_RKh7a4yGE6u48iXdJbVhZRj5yDK5zmze"
+            }
+          },
+          {
+            "text": "Hi there"
+          }
+        ],
+        "usage": {
+          "input": 207,
+          "output": 22,
+          "total": 229,
+          "cache_read": 0
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

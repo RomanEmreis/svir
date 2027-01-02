@@ -1,7 +1,5 @@
 //! Server-sent event framing, one byte at a time, with limits.
 
-use std::borrow::Cow;
-
 use serde_json::{Map, Value};
 
 use crate::{Error, ErrorKind, Limits, Mode};
@@ -138,22 +136,15 @@ impl Framer {
     }
 }
 
-/// An event's data as text. Invalid UTF-8 is `Protocol` in strict mode, and replaced in lenient
-/// mode.
-pub(crate) fn text(data: &[u8], mode: Mode) -> Result<Cow<'_, str>, Error> {
-    match std::str::from_utf8(data) {
-        Ok(text) => Ok(Cow::Borrowed(text)),
-        Err(_) if mode == Mode::Lenient => Ok(String::from_utf8_lossy(data)),
-        Err(_) => Err(protocol("an event is not valid UTF-8")),
-    }
+/// An event's data as text.
+pub(crate) fn text(data: &[u8]) -> Result<&str, Error> {
+    std::str::from_utf8(data).map_err(|_| protocol("an event is not valid UTF-8"))
 }
 
-/// An event's data as a JSON object. Anything else is `Protocol` in strict mode, and `None`, to be
-/// skipped, in lenient mode.
-pub(crate) fn object(text: &str, mode: Mode) -> Result<Option<Map<String, Value>>, Error> {
+/// An event's data as a JSON object.
+pub(crate) fn object(text: &str) -> Result<Map<String, Value>, Error> {
     match serde_json::from_str::<Value>(text.trim()) {
-        Ok(Value::Object(object)) => Ok(Some(object)),
-        _ if mode == Mode::Lenient => Ok(None),
+        Ok(Value::Object(object)) => Ok(object),
         _ => Err(protocol("an event is not a JSON object")),
     }
 }

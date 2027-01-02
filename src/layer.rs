@@ -334,17 +334,19 @@ impl Timeout {
 
 impl<B: Backend> Layer<B> for Timeout {
     async fn call(&self, request: Request, next: Next<B>) -> Result<EventStream<B>, Error> {
-        let deadline = Instant::now() + self.limit;
+        // A limit too long to be a point in time, as `Duration::MAX` is, never passes.
+        let deadline = Instant::now().checked_add(self.limit);
         let stream = tokio::time::timeout(self.limit, next.run(request))
             .await
             .map_err(|_| {
                 Error::new(ErrorKind::Timeout).with_detail("the server did not answer in time")
             })??;
 
-        Ok(match self.what {
-            Limited::FirstToken => stream.first_token_by(deadline),
-            Limited::Idle => stream.idle_timeout(self.limit),
-            Limited::Total => stream.complete_by(deadline),
+        Ok(match (self.what, deadline) {
+            (Limited::Idle, _) => stream.idle_timeout(self.limit),
+            (Limited::FirstToken, Some(deadline)) => stream.first_token_by(deadline),
+            (Limited::Total, Some(deadline)) => stream.complete_by(deadline),
+            (_, None) => stream,
         })
     }
 }

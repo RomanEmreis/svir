@@ -1,0 +1,5 @@
+{
+  "description": "A base URL whose port is not one is refused, not sent to the default port of the scheme.",
+  "config": {"base_url": "http://127.0.0.1:99999/v1"},
+  "expect_config": "rejected"
+}

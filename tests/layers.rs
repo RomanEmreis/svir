@@ -345,6 +345,21 @@ async fn total_timeout_covers_the_whole_answer() {
 }
 
 #[tokio::test]
+async fn the_longest_duration_is_no_limit() {
+    for limit in [Timeout::first_token, Timeout::idle, Timeout::total] {
+        let script = Script::new([pong()]);
+        let client = script
+            .client()
+            .idle_timeout(Duration::MAX)
+            .layer(limit(Duration::MAX))
+            .build()
+            .unwrap();
+
+        assert_eq!(client.complete(request()).await.unwrap().text, "pong");
+    }
+}
+
+#[tokio::test]
 async fn idle_timeout_covers_silence_in_the_middle() {
     let script = Script::new([Reply::openai(
         &Answer::new().text("a").wait(ms(300)).text("b"),

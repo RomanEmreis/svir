@@ -1349,20 +1349,27 @@ also checks it is UTF-8, or by its size when its escaped length is declared, D39
 ### P4. Hardened transport defaults
 
 No redirects, no retries of a request that reached the server, no environment proxy discovery.
-Connecting takes at most 10 seconds. The server may send nothing for at most 5 minutes, before
-the response headers and between pieces of the body; both are settable, and the idle timeout can
-be turned off. It is generous because a local model can take minutes over a long prompt;
-first-token and total limits are `Timeout` layers (D15). `text/event-stream` required. Plain HTTP
-only on loopback (`localhost` or a loopback address) unless the caller opts in with
-`.allow_http()`; a LAN model server is a legitimate reason. A caller can supply its own HTTP
-backend (D25).
+Connecting takes at most 10 seconds: finding the address, the TCP connection, and the TLS handshake
+together. Within that, the time for TCP is divided between the addresses of a host, so that a dead
+one does not use it up. A request that got no connection by then never reached the server, and is
+marked so (D16). One case is held to the limit for TCP alone: a request that hyper had put on a
+pooled connection, and moves to a new one because the server closed the first just then. The server
+may send nothing for at most 5 minutes, before the response headers and between pieces of the body;
+both are settable, and the idle timeout can be turned off. It is generous because a local model can
+take minutes over a long prompt; first-token and total limits are `Timeout` layers (D15).
+`text/event-stream` required. Plain HTTP only on loopback (`localhost` or a loopback address) unless
+the caller opts in with `.allow_http()`; a LAN model server is a legitimate reason. A caller can
+supply its own HTTP backend (D25).
 
 An error response's body is read for the server's message (D19), up to 64 KiB. It is waited for
 only briefly, 300 ms, unless the kind of the error depends on it (400, 413, 422): an error is not
 held up by a body that never comes.
 
 The base URL is accepted with or without `/v1` and trailing slashes, since both habits are common.
-A base URL with credentials, a query, or a fragment is refused.
+A base URL with credentials, a query, a fragment, or a port that is not one is refused.
+
+*Revised 2027-01-02, for 0.2.8: only the TCP connection was held to the 10 seconds, and a port past
+65535 was taken for none.*
 
 ### P5. Reasoning is both live and kept
 
@@ -1387,6 +1394,21 @@ truncation, and tool-call consistency are enforced in both modes. A chat UI can 
 partial text that arrived before such an error. Anomalies that change the answer itself fail in
 both modes, except a filtered answer, which is its own finish reason (D35).
 
+What lenient skips or replaces because it cannot be read does not say what it was: data that is not
+a JSON object, invalid UTF-8, an event of the Messages or Responses API with no type, and a delta of
+an unknown type inside a `tool_use` block. It may have been a piece of a call, whose arguments can
+be valid JSON without it. An answer that has such a gap and calls to run fails, wherever in the
+answer the gap was, with the error strict mode fails with at once: `Unsupported` for the delta,
+`Protocol` for the rest. An answer of text alone completes, and so does one whose calls are cut
+calls, which never run (D47). Unknown input that can be read, such as a key a server adds to its
+deltas, leaves no gap.
+
+Of several choices, the one seen first is read, by its index, and the others are skipped: a piece of
+another would be mixed into this one's text and calls.
+
+*Revised 2027-01-02, for 0.2.8: a call with a gap in it was handed out to run, and the first choice
+of each chunk was read, whatever its index.*
+
 ### P9. The outcome does not depend on chunking
 
 Events are delivered in wire order, and an error after every event decoded before it, even within
@@ -1396,9 +1418,10 @@ error.
 
 ### P10. A tool-call ID may repeat, but not change
 
-Repeating a call's `id` on later pieces of the same call is consistent and loses nothing, so it
-is accepted rather than risking a rejected answer from a server that does it. An `id` that differs
-from the one already seen for that index is `Protocol`.
+Repeating a call's `id` on later pieces of the same call is consistent and loses nothing, so it is
+accepted rather than risking a rejected answer from a server that does it. An `id` that differs from
+the one already seen for that index is `Protocol`. So is a finished call of the Responses API that
+says otherwise than its stream did (P21).
 
 ### P11. The body carries what the request sets, and nothing implied
 
@@ -1495,14 +1518,24 @@ in bytes, which never underestimates text, with each image counted as no more th
   `output_tokens_details.thinking_tokens` when reported. No total is reported.
 - Fields added to the objects of known events are read past in both modes, under the versioning
   policy of D55. What makes the answer ambiguous is `Protocol` in both modes (P8): a delta for a
-  block that is not open, a delta of the wrong type for its block, a block index out of order, a
-  block that starts before the one before it stopped. A second `message_start`, or blocks before
-  the first, are `Protocol` in strict mode and read past in lenient mode, as metadata is.
+  block that is not open, a delta of the wrong type for its block, a block index out of order. A
+  second `message_start`, or blocks before the first, are `Protocol` in strict mode and read past
+  in lenient mode, as metadata is.
+- A block may start before the ones before it stop, in both modes: older builds of llama.cpp stop
+  every block at the end of the answer. Every event names its block by index, so nothing is
+  ambiguous, and the blocks of an answer keep the order of their indexes, whatever order they stop
+  in. What a later block does not allow is more text or thinking for an earlier one, which is
+  `Protocol` in both modes: `Event::Text` and `Event::Reasoning` do not say which block they are
+  from, so the pieces of two would run together on a screen. The pieces of a call do say, and a
+  signature shows nothing: both may still come.
 - A second stop reason other than the first is `Protocol`, and a block or a delta after the stop
   reason `Unsupported`, in both modes (D47). The same stop reason again is not: `message_delta`
   may come more than once, with new counts.
 - `message_stop` before a stop reason, and the end of the input before `message_stop`, are
   `TruncatedStream`.
+
+*Revised 2027-01-02, for 0.2.8: a block that started before the one before it stopped was
+`Protocol`, so any answer of more than one block from those builds failed.*
 
 ### P20. Responses layout
 
@@ -1529,9 +1562,9 @@ in bytes, which never underestimates text, with each image counted as no more th
 ### P21. Reading a Responses stream
 
 - `response.created` opens the answer. `response.output_item.added` and
-  `response.output_item.done` bracket each output item, one after another;
-  `response.completed`, `response.incomplete`, or `response.failed` ends it. `error` fails the
-  stream as D29 and D30 say, and so does `response.failed`, with its `response.error`.
+  `response.output_item.done` bracket each output item; `response.completed`,
+  `response.incomplete`, or `response.failed` ends it. `error` fails the stream as D29 and D30
+  say, and so does `response.failed`, with its `response.error`.
 - Items: `message` (`response.output_text.delta`, split for `<think>` as Chat content is, D23;
   `response.refusal.delta`), `reasoning` (`response.reasoning_summary_text.delta` and
   `response.reasoning_text.delta`, shown live; its ID and encrypted content from the item, read
@@ -1539,12 +1572,20 @@ in bytes, which never underestimates text, with each image counted as no more th
   and `function_call` (`call_id` and `name` from the item,
   `response.function_call_arguments.delta`; its arguments are the pieces joined, or the
   finished item's when none came).
+- A finished call that contradicts what streamed is `Protocol` in both modes: another `call_id`,
+  another name, or other arguments, where the finished item has them. Arguments are compared as
+  JSON, since a server may write them anew with other spacing, and the call keeps what streamed;
+  those longer than one event may be are compared as text, since JSON takes many times its size in
+  memory.
+- A message that streamed nothing is read from the finished item, part by part, as if it had
+  streamed. Text that did stream is not compared with the finished item.
 - Each content part of a message is its own text part. Live reasoning puts the blank line that
   joins two summary parts before the second, so the pieces add up to the text kept.
-- `response.completed` is `Stop`, an answer of calls `ToolCalls` (D45), and a refusal
-  `Refusal`, with the refusal as the text (D42). `response.incomplete` is `Length` for
-  `max_output_tokens` and `ContentFilter` for `content_filter`; any other reason is
-  `Unsupported`. Text and a refusal in one answer are `Protocol` in both modes, as for Chat.
+- `response.completed` is `Stop`, an answer of calls `ToolCalls` (D45), and a refusal `Refusal`,
+  with the refusal as the text (D42). `response.incomplete` is `Length` for `max_output_tokens`,
+  and for llama.cpp's `context_limit`, which its Chat Completions call `length`; it is
+  `ContentFilter` for `content_filter`, and any other reason is `Unsupported`. Text and a refusal
+  in one answer are `Protocol` in both modes, as for Chat.
 - A `response.completed` whose response says otherwise, by its `status`, its `error`, or its
   `incomplete_details`, is read as what the response says (D47). A status that is neither, such as
   `in_progress`, and one left out, say nothing.
@@ -1555,11 +1596,19 @@ in bytes, which never underestimates text, with each image counted as no more th
 - Fields added to the objects of known events are read past in both modes (D61). What makes the
   answer ambiguous is `Protocol` in both modes (P8): a delta for an item that is not open, a
   delta of the wrong type for its item, an output index out of order, a summary or text part
-  index other than one begun already or the next, an item added before the one before it is
-  done. A second `response.created`, or items before the first, are
-  `Protocol` in strict mode and read past in lenient mode, as metadata is. An item still open
-  at the end is `Protocol`, unless the answer stopped short (`Length` or `ContentFilter`).
+  index other than one begun already or the next. A second `response.created`, or items before the
+  first, are `Protocol` in strict mode and read past in lenient mode, as metadata is. An item
+  still open at the end is `Protocol`, unless the answer stopped short (`Length` or
+  `ContentFilter`).
+- An item may be added before the ones before it are done, in both modes, as on the Messages API
+  and for the same reason (P19): llama.cpp ends every item at the end of the answer. Text or
+  reasoning for an item after the next one was added is `Protocol` in both modes, and so is a
+  message that did not stream and is done that late with text in it.
 - The end of the input before the answer ends is `TruncatedStream`.
+
+*Revised 2027-01-02, for 0.2.8: a finished call was not compared with its stream, and the text or
+the refusal of a message that did not stream was lost. An item added before the one before it was
+done was `Protocol`, and `context_limit` was `Unsupported`.*
 
 ### P22. The `testing` feature
 
@@ -1613,6 +1662,9 @@ two hundred, so 64 MiB of it kept some 700 MiB. An answer with more than 16,384 
 It is counted once an event is read, so one event may go past it by what it holds. It is not a
 field of `Limits`: a part is a whole block or item, or takes a tag to begin, so an answer that
 reaches the limit is tens of thousands of tokens of little but tags.
+
+Blocks and items that are open at once are held to the same number, since one with no part yet takes
+memory too.
 
 ## Open
 

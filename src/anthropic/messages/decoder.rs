@@ -1,6 +1,10 @@
 //! The Messages answer stream, decoded.
 
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Map, Value};
 
@@ -9,10 +13,10 @@ use super::wire::{
     TOOL_USE, USAGE,
 };
 use crate::{
-    Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Part, Reasoning,
-    ReasoningSource, Think, Timing, ToolCall, ToolCallDelta, Usage,
-    decode::{PartialCall, check_parts, over_call_limit, settle, stops_early},
-    overflow::{error_event, server_error},
+    Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Reasoning, ReasoningSource,
+    Think, Timing, ToolCallDelta, Usage,
+    decode::{Gaps, PartialCall, Slot, check_parts, over_call_limit, parts, settle, stops_early},
+    overflow::{error_event, wrapped_error},
     sse::{self, Framer},
     think::ThinkSplitter,
     wire::{ERROR, TYPE},
@@ -69,15 +73,21 @@ pub struct Decoder {
     opened: bool,
     /// How many blocks have started: the index the next one has.
     blocks: u64,
-    /// The block streaming now. Blocks come one after another.
-    block: Option<Block>,
+    /// The blocks that have not stopped, by index. A server may start a block before it stops the
+    /// ones before it.
+    open: BTreeMap<u64, Block>,
+    /// How many parts the answer had when the text block streaming now started, if one is: the
+    /// parts after them are the block's. It is the block started last: text comes for no other.
+    text_from: Option<usize>,
     text: String,
     reasoning: Vec<Reasoning>,
     /// Where in `reasoning` the text split out of `<think>` tags is, once there is any. Kept, not
     /// looked for: a piece may come after any number of other blocks.
     think_at: Option<usize>,
     calls: Vec<PartialCall>,
-    parts: Vec<Part>,
+    parts: Vec<Slot>,
+    /// What lenient mode went on without.
+    gaps: Gaps,
     finish: Option<FinishReason>,
     /// The input past the cache; what the cache read and wrote is counted apart.
     input: Option<u64>,
@@ -94,36 +104,26 @@ enum State {
     Failed,
 }
 
-/// A block as it streams.
-#[derive(Debug)]
-struct Block {
-    index: u64,
-    /// How many parts the answer had when the block started: the parts after them are the
-    /// block's.
-    first_part: usize,
-    kind: Kind,
-}
-
 /// What a delta shows of the answer, once the block has taken it.
 enum Shown {
     Nothing,
     Text(String),
     Thinking(String),
-    Arguments(String),
+    /// A piece of a call's arguments, and which call it is.
+    Arguments(usize, String),
 }
 
+/// A block as it streams.
 #[derive(Debug)]
-enum Kind {
+enum Block {
     Text,
-    Thinking {
-        text: String,
-        signature: String,
-    },
-    Redacted {
-        data: String,
-    },
+    /// The thinking at this index of the answer's reasoning.
+    Thinking(usize),
+    /// It arrives whole when it starts.
+    Redacted,
     Tool {
-        call: PartialCall,
+        /// Where the call is among the answer's calls.
+        at: usize,
         /// The input the block started with, the arguments when no pieces come.
         input: String,
     },
@@ -150,12 +150,14 @@ impl Decoder {
             last_token: None,
             opened: false,
             blocks: 0,
-            block: None,
+            open: BTreeMap::new(),
+            text_from: None,
             text: String::new(),
             reasoning: Vec::new(),
             think_at: None,
             calls: Vec::new(),
             parts: Vec::new(),
+            gaps: Gaps::new(mode),
             finish: None,
             input: None,
             cache_read: None,
@@ -257,43 +259,43 @@ impl Decoder {
     }
 
     fn event(&mut self, data: &[u8], out: &mut Vec<Result<Event, Error>>) -> Result<(), Error> {
-        let text = sse::text(data, self.mode)?;
-        let Some(event) = sse::object(&text, self.mode)? else {
-            return Ok(());
+        let text = match sse::text(data) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(error) => {
+                self.gaps.pass(error)?;
+                String::from_utf8_lossy(data)
+            }
+        };
+        let event = match sse::object(&text) {
+            Ok(event) => event,
+            Err(error) => return self.gaps.pass(error),
         };
 
         // An event contributes all of its events or, on an error, none.
         let mut events = Vec::new();
-        self.dispatch(&event, &mut events)?;
-        check_parts(&self.parts)?;
+        self.dispatch(event, &mut events)?;
+        check_parts(self.parts.len(), self.open.len())?;
         out.extend(events.into_iter().map(Ok));
         Ok(())
     }
 
     fn dispatch(
         &mut self,
-        event: &Map<String, Value>,
+        event: Map<String, Value>,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let Some(kind) = event.get(TYPE).and_then(Value::as_str) else {
-            return if self.is_strict() {
-                Err(protocol("an event has no type"))
-            } else {
-                Ok(())
-            };
+            return self.gaps.pass(protocol("an event has no type"));
         };
 
         match kind {
-            "message_start" => self.message_start(event),
-            "content_block_start" => self.block_start(event, events),
-            "content_block_delta" => self.block_delta(event, events),
-            "content_block_stop" => self.block_stop(event, events),
-            "message_delta" => self.message_delta(event),
+            "message_start" => self.message_start(&event),
+            "content_block_start" => self.block_start(&event, events),
+            "content_block_delta" => self.block_delta(&event, events),
+            "content_block_stop" => self.block_stop(&event, events),
+            "message_delta" => self.message_delta(&event),
             "message_stop" => self.done(events),
-            ERROR => Err(match event.get(ERROR) {
-                Some(error) => server_error(error),
-                None => server_error(&Value::Object(event.clone())),
-            }),
+            ERROR => Err(wrapped_error(event)),
             // `ping`, and the event types the API adds (D55).
             _ => Ok(()),
         }
@@ -341,13 +343,12 @@ impl Decoder {
         self.require_unfinished()?;
         let index = index(event)?;
 
-        if self.block.is_some() {
-            return Err(protocol("a block started before the one before it stopped"));
-        }
         if index != self.blocks {
             return Err(protocol("a block index out of order"));
         }
 
+        // No more text comes for the block before, stopped or not.
+        self.end_text(events);
         self.blocks += 1;
 
         let Some(Value::Object(start)) = event.get("content_block") else {
@@ -356,20 +357,33 @@ impl Decoder {
 
         let string = |key: &str| start.get(key).and_then(Value::as_str).unwrap_or_default();
 
-        let kind = match start.get(TYPE).and_then(Value::as_str) {
-            Some(TEXT) => Kind::Text,
-            Some(THINKING) => Kind::Thinking {
-                text: string(THINKING).to_owned(),
-                signature: string(SIGNATURE).to_owned(),
-            },
-            Some(REDACTED_THINKING) => match start.get(DATA).and_then(Value::as_str) {
-                Some(data) => Kind::Redacted {
-                    data: data.to_owned(),
-                },
-                None => return Err(protocol("a redacted thinking block without its data")),
-            },
+        let block = match start.get(TYPE).and_then(Value::as_str) {
+            Some(TEXT) => {
+                self.text_from = Some(self.parts.len());
+                // The block may start with some of its text.
+                self.text_piece(string(TEXT), events);
+                Block::Text
+            }
+            Some(THINKING) => {
+                let mut thinking = Reasoning::new(ReasoningSource::Thinking, string(THINKING));
+                thinking.signature =
+                    Some(string(SIGNATURE).to_owned()).filter(|signature| !signature.is_empty());
+
+                Block::Thinking(self.begin_reasoning(thinking))
+            }
+            Some(REDACTED_THINKING) => {
+                let Some(data) = start.get(DATA).and_then(Value::as_str) else {
+                    return Err(protocol("a redacted thinking block without its data"));
+                };
+
+                self.begin_reasoning(
+                    Reasoning::new(ReasoningSource::RedactedThinking, "").signature(data),
+                );
+                Block::Redacted
+            }
             Some(TOOL_USE) => {
-                if self.calls.len() >= self.limits.tool_calls {
+                let at = self.calls.len();
+                if at >= self.limits.tool_calls {
                     return Err(over_call_limit());
                 }
 
@@ -378,33 +392,36 @@ impl Decoder {
                     name: string("name").to_owned(),
                     arguments: String::new(),
                 };
-                let mut delta = ToolCallDelta::new(self.calls.len(), "");
+                let mut delta = ToolCallDelta::new(at, "");
                 delta.id = Some(call.id.clone()).filter(|id| !id.is_empty());
                 delta.name = Some(call.name.clone()).filter(|name| !name.is_empty());
                 if delta.id.is_some() || delta.name.is_some() {
                     events.push(Event::ToolCallDelta(delta));
                 }
 
+                self.calls.push(call);
+                self.parts.push(Slot::Call(at));
+
                 let input = start.get("input").map(Value::to_string).unwrap_or_default();
-                Kind::Tool { call, input }
+                Block::Tool { at, input }
             }
             _ if self.is_strict() => {
                 return Err(unsupported("a content block type outside the protocol"));
             }
-            _ => Kind::Skipped,
+            _ => Block::Skipped,
         };
 
-        // A text block may start with some of its text.
-        let text = matches!(kind, Kind::Text).then(|| string(TEXT).to_owned());
-        self.block = Some(Block {
-            index,
-            first_part: self.parts.len(),
-            kind,
-        });
-        if let Some(text) = text {
-            self.text_piece(&text, events);
-        }
+        self.open.insert(index, block);
         Ok(())
+    }
+
+    /// Begins a part that is `reasoning`, and returns its index in the answer's reasoning.
+    fn begin_reasoning(&mut self, reasoning: Reasoning) -> usize {
+        let at = self.reasoning.len();
+        self.reasoning.push(reasoning);
+        self.parts.push(Slot::Reasoning(at));
+
+        at
     }
 
     fn block_delta(
@@ -416,7 +433,6 @@ impl Decoder {
         self.require_unfinished()?;
         let index = index(event)?;
         let strict = self.is_strict();
-        let call = self.calls.len();
         let Some(Value::Object(delta)) = event.get(DELTA) else {
             return Err(protocol("a block delta without its delta"));
         };
@@ -426,32 +442,49 @@ impl Decoder {
                 .and_then(Value::as_str)
                 .ok_or_else(|| protocol("a delta without its text"))
         };
-        let Some(block) = self.block.as_mut().filter(|block| block.index == index) else {
+        let Some(block) = self.open.get_mut(&index) else {
             return Err(protocol("a delta for a block that is not open"));
         };
+        let last = index + 1 == self.blocks;
 
         let kind = delta.get(TYPE).and_then(Value::as_str).unwrap_or_default();
-        let shown = match (&mut block.kind, kind) {
-            (Kind::Skipped, _) => Shown::Nothing,
-            (Kind::Text, "text_delta") => Shown::Text(piece(TEXT)?.to_owned()),
-            (Kind::Thinking { text, .. }, "thinking_delta") => {
+        let shown = match (block, kind) {
+            (Block::Skipped, _) => Shown::Nothing,
+            // Text and thinking are shown without the block they are from, so those of two blocks
+            // would run together. The pieces of a call say which call they are from.
+            (Block::Text, "text_delta") | (Block::Thinking(_), "thinking_delta") if !last => {
+                return Err(protocol(
+                    "text or thinking for a block after the next one started",
+                ));
+            }
+            (Block::Text, "text_delta") => Shown::Text(piece(TEXT)?.to_owned()),
+            (Block::Thinking(at), "thinking_delta") => {
                 let piece = piece(THINKING)?;
-                text.push_str(piece);
+                self.reasoning[*at].text.push_str(piece);
                 Shown::Thinking(piece.to_owned())
             }
-            (Kind::Thinking { signature, .. }, "signature_delta") => {
-                signature.push_str(piece(SIGNATURE)?);
+            (Block::Thinking(at), "signature_delta") => {
+                let piece = piece(SIGNATURE)?;
+                if !piece.is_empty() {
+                    let signature = &mut self.reasoning[*at].signature;
+                    signature.get_or_insert_default().push_str(piece);
+                }
                 Shown::Nothing
             }
-            (Kind::Tool { call, .. }, "input_json_delta") => {
+            (Block::Tool { at, .. }, "input_json_delta") => {
                 let piece = piece("partial_json")?;
-                call.arguments.push_str(piece);
-                Shown::Arguments(piece.to_owned())
+                self.calls[*at].arguments.push_str(piece);
+                Shown::Arguments(*at, piece.to_owned())
             }
             (_, "text_delta" | "thinking_delta" | "signature_delta" | "input_json_delta") => {
                 return Err(protocol("a delta of the wrong type for its block"));
             }
-            _ if strict => return Err(unsupported("a delta type outside the protocol")),
+            // It may have carried a piece of the call's input.
+            (Block::Tool { .. }, _) => {
+                self.gaps.pass(foreign_delta())?;
+                Shown::Nothing
+            }
+            _ if strict => return Err(foreign_delta()),
             _ => Shown::Nothing,
         };
 
@@ -464,7 +497,7 @@ impl Decoder {
                     piece,
                 )));
             }
-            Shown::Arguments(piece) if !piece.is_empty() => {
+            Shown::Arguments(call, piece) if !piece.is_empty() => {
                 events.push(Event::ToolCallDelta(ToolCallDelta::new(call, piece)));
             }
             _ => {}
@@ -479,49 +512,41 @@ impl Decoder {
     ) -> Result<(), Error> {
         self.require_start()?;
         let index = index(event)?;
-        match self.block.take() {
-            Some(block) if block.index == index => {
-                self.close(block, events);
-                Ok(())
+        let Some(block) = self.open.remove(&index) else {
+            return Err(protocol("a stop for a block that is not open"));
+        };
+
+        self.close(index, block, events);
+        Ok(())
+    }
+
+    /// Ends block `index`.
+    fn close(&mut self, index: u64, block: Block, events: &mut Vec<Event>) {
+        match block {
+            Block::Text => {
+                // The text of a block before the last ended when the next one started.
+                if index + 1 == self.blocks {
+                    self.end_text(events);
+                }
             }
-            _ => Err(protocol("a stop for a block that is not open")),
+            Block::Tool { at, input } => {
+                let arguments = &mut self.calls[at].arguments;
+                if arguments.is_empty() {
+                    *arguments = input;
+                }
+            }
+            Block::Thinking(_) | Block::Redacted | Block::Skipped => {}
         }
     }
 
-    /// Ends a block: what it was goes into the answer.
-    fn close(&mut self, block: Block, events: &mut Vec<Event>) {
-        match block.kind {
-            Kind::Text => {
-                // A block boundary decides a marker held back at its end: it is text.
-                if let Some((reasoning, tail)) = self.think.as_mut().and_then(ThinkSplitter::flush)
-                {
-                    self.split_piece(reasoning, tail, block.first_part, events);
-                }
-            }
-            Kind::Thinking { text, signature } => {
-                let mut reasoning = Reasoning::new(ReasoningSource::Thinking, text);
-                reasoning.signature = Some(signature).filter(|signature| !signature.is_empty());
-                self.reasoning.push(reasoning.clone());
-                self.parts.push(Part::Reasoning(reasoning));
-            }
-            Kind::Redacted { data } => {
-                let reasoning =
-                    Reasoning::new(ReasoningSource::RedactedThinking, "").signature(data);
-                self.reasoning.push(reasoning.clone());
-                self.parts.push(Part::Reasoning(reasoning));
-            }
-            Kind::Tool { mut call, input } => {
-                if call.arguments.is_empty() {
-                    call.arguments = input;
-                }
-                self.parts.push(Part::ToolCall(ToolCall::new(
-                    call.id.clone(),
-                    call.name.clone(),
-                    call.arguments.clone(),
-                )));
-                self.calls.push(call);
-            }
-            Kind::Skipped => {}
+    /// Ends the text block streaming now, if there is one: a marker held back at its end is text.
+    fn end_text(&mut self, events: &mut Vec<Event>) {
+        let Some(first) = self.text_from.take() else {
+            return;
+        };
+
+        if let Some((reasoning, tail)) = self.think.as_mut().and_then(ThinkSplitter::flush) {
+            self.split_piece(reasoning, tail, first, events);
         }
     }
 
@@ -580,10 +605,7 @@ impl Decoder {
 
     /// A piece of a text block's text, split for `<think>` tags.
     fn text_piece(&mut self, text: &str, events: &mut Vec<Event>) {
-        let first = self
-            .block
-            .as_ref()
-            .map_or(self.parts.len(), |block| block.first_part);
+        let first = self.text_from.unwrap_or(self.parts.len());
         let Some(splitter) = self.think.as_mut() else {
             return self.split_piece(false, text.to_owned(), first, events);
         };
@@ -612,13 +634,8 @@ impl Decoder {
 
         if reasoning {
             match last {
-                Some(Part::Reasoning(kept)) if kept.source == ReasoningSource::Think => {
-                    kept.text.push_str(&piece);
-                }
-                _ => self.parts.push(Part::Reasoning(Reasoning::new(
-                    ReasoningSource::Think,
-                    piece.clone(),
-                ))),
+                Some(Slot::Think(kept)) => kept.push_str(&piece),
+                _ => self.parts.push(Slot::Think(piece.clone())),
             }
 
             let kept = &mut self.reasoning;
@@ -634,8 +651,8 @@ impl Decoder {
             )));
         } else {
             match last {
-                Some(Part::Text(kept)) => kept.push_str(&piece),
-                _ => self.parts.push(Part::Text(piece.clone())),
+                Some(Slot::Text(kept)) => kept.push_str(&piece),
+                _ => self.parts.push(Slot::Text(piece.clone())),
             }
             self.text.push_str(&piece);
             events.push(Event::Text(piece));
@@ -655,26 +672,24 @@ impl Decoder {
         })?;
 
         // An answer that stops early may stop inside a block, which never stops then.
-        if let Some(block) = self.block.take() {
-            if !stops_early(finish) {
-                return Err(protocol("a block was still open at message_stop"));
-            }
-            self.close(block, events);
+        let open = std::mem::take(&mut self.open);
+        if !open.is_empty() && !stops_early(finish) {
+            return Err(protocol("a block was still open at message_stop"));
+        }
+        for (index, block) in open {
+            self.close(index, block, events);
         }
 
         // A refusal here stops an answer that may have calls in it, rather than being one (D42).
-        let (finish, calls, cut_calls) = settle(finish, false, std::mem::take(&mut self.calls))?;
-        if !cut_calls.is_empty() {
-            // Calls that are not to run are not part of the answer that goes back (D47).
-            self.parts.retain(|part| !matches!(part, Part::ToolCall(_)));
-        }
+        let calls = std::mem::take(&mut self.calls);
+        let (finish, calls, cut_calls) = settle(finish, false, self.gaps.take(), calls)?;
 
         let mut done = Completion::new(finish);
+        done.parts = parts(std::mem::take(&mut self.parts), &self.reasoning, &calls);
         done.text = std::mem::take(&mut self.text);
         done.reasoning = std::mem::take(&mut self.reasoning);
         done.calls = calls;
         done.cut_calls = cut_calls;
-        done.parts = std::mem::take(&mut self.parts);
         done.usage = self.total_usage();
         done.timing = self
             .first_token
@@ -706,6 +721,10 @@ fn stop_reason(reason: &Value) -> Result<FinishReason, Error> {
         Some(_) => Err(unsupported("a stop reason outside the protocol")),
         None => Err(protocol("a stop reason is not a string")),
     }
+}
+
+fn foreign_delta() -> Error {
+    unsupported("a delta type outside the protocol")
 }
 
 fn protocol(detail: &'static str) -> Error {

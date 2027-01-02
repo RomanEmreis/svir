@@ -4,7 +4,7 @@
 //! Servers agree on no single sign of an overflow. Some set an error code, some an error type,
 //! and some only say it in words, so all three are read (D30).
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     Error, ErrorKind,
@@ -71,6 +71,15 @@ pub(crate) fn server_error(error: &Value) -> Error {
     }
 }
 
+/// An error object inside an open stream that may hold the error itself, or wrap it in `error`, as
+/// servers do either way.
+pub(crate) fn wrapped_error(mut body: Map<String, Value>) -> Error {
+    match body.remove(ERROR) {
+        Some(error) if !error.is_null() => server_error(&error),
+        _ => server_error(&Value::Object(body)),
+    }
+}
+
 /// An `error` event. Whatever its data, the stream has failed: the data is the server's error
 /// object, or an object with the message, or the message itself.
 pub(crate) fn error_event(data: &[u8]) -> Error {
@@ -78,10 +87,7 @@ pub(crate) fn error_event(data: &[u8]) -> Error {
     let text = text.trim();
 
     match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(body)) => match body.get(ERROR).filter(|error| !error.is_null()) {
-            Some(error) => server_error(error),
-            None => server_error(&Value::Object(body)),
-        },
+        Ok(Value::Object(body)) => wrapped_error(body),
         Ok(Value::String(message)) => server_error(&Value::String(message)),
         _ => server_error(&Value::String(text.to_owned())),
     }

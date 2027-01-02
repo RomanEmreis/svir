@@ -1,0 +1,18 @@
+{
+  "description": "An error event with `error` null is flat: the message is its own (D29).",
+  "chunks": [
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\ndata: {\"type\":\"error\",\"error\":null,\"code\":\"insufficient_quota\",\"message\":\"quota gone\"}\n\n"
+  ],
+  "strides": [
+    1,
+    3,
+    8192
+  ],
+  "expect": {
+    "strict": {
+      "error": "server",
+      "message": "quota gone"
+    },
+    "lenient": "same"
+  }
+}

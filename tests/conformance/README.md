@@ -9,13 +9,13 @@ on an open decision lists it in `open`.
 
 | Directory | Covers | Status |
 | --- | --- | --- |
-| `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 88 cases, run by `tests/conformance_decoder.rs` |
+| `decoder/` | SSE framing, deltas, reasoning, refusals, tool calls, usage, limits, errors inside the stream, strict and lenient | 92 cases, run by `tests/conformance_decoder.rs` |
 | `encoder/` | Request bodies, attachments, exact length, reasoning and tool round trips, tool choice and response format, admission | 51 cases, run by `tests/conformance_encoder.rs` |
-| `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 83 cases, run by `tests/conformance_transport.rs` |
-| `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 43 cases, run by `tests/conformance_decoder.rs` |
+| `transport/` | Authentication, extra headers, status mapping, retry hints, request IDs, timeouts, cancellation, base URLs, model listing, compatibility learning | 84 cases, run by `tests/conformance_transport.rs` |
+| `responses/decoder/` | The OpenAI Responses stream: output items, encrypted reasoning and summaries, tool calls, how a response ends, usage, unknown events and items, errors inside the stream | 69 cases, run by `tests/conformance_decoder.rs` |
 | `responses/encoder/` | Responses request bodies: items in order, attachments, reasoning items sent back, tool results, effort, tool choice and response format, admission | 35 cases, run by `tests/conformance_encoder.rs` |
 | `responses/transport/` | `/v1/responses`, `store: false`, the key, status mapping with no lean retry, errors inside the stream, the request ID, the model listing | 8 cases, run by `tests/conformance_transport.rs` |
-| `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 47 cases, run by `tests/conformance_decoder.rs` |
+| `anthropic/decoder/` | The Anthropic Messages stream: blocks and deltas, signed and redacted thinking, tool calls, stop reasons, usage, unknown events, errors inside the stream | 62 cases, run by `tests/conformance_decoder.rs` |
 | `anthropic/encoder/` | Messages request bodies: blocks in order, attachments, thinking sent back, tool results, effort, tool choice and response format, cache marks, system messages, admission | 49 cases, run by `tests/conformance_encoder.rs` |
 | `anthropic/transport/` | `/v1/messages`, the API version and the key, status mapping and retry hints, errors inside the stream, the request ID, the paged model listing | 13 cases, run by `tests/conformance_transport.rs` |
 
@@ -119,7 +119,7 @@ expectation yet for that mode; the runner skips it.
 | `llama-cpp-error.sse` | Recorded from llama.cpp: reasoning in `reasoning_content`, then an error object with a numeric `code` and type `server_error` where the server's parser failed, and no `[DONE]`. The home directory in the model path is replaced. |
 | `vllm-named-tool.sse` | Recorded from vLLM with its reasoning and tool-call parsers, asked to call a named function: reasoning in `reasoning`, one call, a `stop` finish, usage with reasoning tokens. |
 
-Fixtures of `anthropic/decoder/`, written from the API's documented event shapes, but for two
+Fixtures of `anthropic/decoder/`, written from the API's documented event shapes, but for three
 recordings:
 
 | File | Content |
@@ -130,8 +130,9 @@ recordings:
 | `redacted.sse` | A redacted thinking block, a thinking block, a text block, `end_turn`. |
 | `lmstudio.sse` | Recorded from LM Studio serving a model whose format it does not parse: the reasoning and the model's markers as one text block, `end_turn`, the input count repeated in `message_delta`. |
 | `lmstudio-tools.sse` | Recorded from LM Studio serving Qwen3.8: a thinking block with no signature, a text block, a call whose input arrives in pieces, `tool_use`. |
+| `llama-cpp.sse` | Recorded from llama.cpp: a text block that starts while the thinking block is open, an empty signature for the thinking after the text, both stops at the end, `end_turn`. The home directory in the model path is replaced. |
 
-Fixtures of `responses/decoder/`, written from the API's documented event shapes, but for two
+Fixtures of `responses/decoder/`, written from the API's documented event shapes, but for three
 recordings:
 
 | File | Content |
@@ -141,6 +142,7 @@ recordings:
 | `tools.sse` | A reasoning item with no summary, a call whose arguments arrive in pieces, and a call whose arguments come only in the finished item. |
 | `lmstudio-tools.sse` | Recorded from LM Studio serving Qwen3.8: reasoning as `reasoning_text` with no encrypted content, a message of a blank line, and a call whose arguments come only in `.done` and the finished item. |
 | `lmstudio-limit.sse` | Recorded from LM Studio: reasoning cut off at `max_output_tokens`, ended with `response.completed` and no `incomplete_details`. |
+| `llama-cpp.sse` | Recorded from llama.cpp: a message added while the reasoning item is open, both done at the end, `response.completed`, no `sequence_number`. The home directory in the model path is replaced. |
 
 ## Requests
 

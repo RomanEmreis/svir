@@ -1,0 +1,45 @@
+{
+  "description": "The start of a marker held back when the next item is added is text of its own item, and one held back when an earlier item is done is still a marker.",
+  "chunks": [
+    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"in_progress\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_0\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"item_id\":\"msg_0\",\"output_index\":0,\"content_index\":0,\"delta\":\"a <thi\",\"logprobs\":[]}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":3,\"output_index\":1,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0,\"delta\":\"b <thi\",\"logprobs\":[]}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":5,\"output_index\":0,\"item\":{\"id\":\"msg_0\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"a <thi\"}]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":6,\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0,\"delta\":\"nk>c</think>d\",\"logprobs\":[]}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":7,\"output_index\":1,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"b <think>c</think>d\"}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":8,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"completed\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":{\"input_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":9,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":29}}}\n\n"
+  ],
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "a <thib d",
+        "reasoning": [
+          {
+            "source": "think",
+            "text": "c"
+          }
+        ],
+        "parts": [
+          {
+            "text": "a <thi"
+          },
+          {
+            "text": "b "
+          },
+          {
+            "reasoning": {
+              "source": "think",
+              "text": "c"
+            }
+          },
+          {
+            "text": "d"
+          }
+        ],
+        "usage": {
+          "input": 20,
+          "output": 9,
+          "total": 29,
+          "reasoning": 0,
+          "cache_read": 0
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

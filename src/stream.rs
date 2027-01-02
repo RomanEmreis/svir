@@ -141,7 +141,11 @@ impl<B: Backend> Stream for RawStream<B> {
         match Pin::new(body).poll_next(cx) {
             Poll::Ready(Some(Ok(bytes))) => {
                 if let Some(idle) = &mut this.idle {
-                    idle.timer.as_mut().reset(Instant::now() + idle.limit);
+                    // A limit too long to be a point in time never passes: its timer stays where
+                    // it is, years away.
+                    if let Some(next) = Instant::now().checked_add(idle.limit) {
+                        idle.timer.as_mut().reset(next);
+                    }
                 }
                 Poll::Ready(Some(Ok(bytes)))
             }

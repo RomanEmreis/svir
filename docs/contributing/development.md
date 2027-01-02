@@ -75,7 +75,8 @@ The `CI` workflow (`.github/workflows/rust.yml`) runs on every pull request to `
 - The tests with the default features, `testing`, all features, the codec alone, `tls-ring`,
   and `tls-aws-lc`; Clippy and the tests with all features on macOS and Windows as well.
 - `cargo package`, which builds the crate from the package that would be published.
-- `cargo audit`.
+- `cargo audit`. The `Audit` workflow (`.github/workflows/audit.yml`) runs it every Monday as well,
+  since an advisory can come out when nothing here changes, and opens an issue for each new one.
 
 No job needs a model server: the suite runs on recorded fixtures and the scripted server.
 

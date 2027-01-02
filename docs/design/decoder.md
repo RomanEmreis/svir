@@ -55,19 +55,21 @@ or lose the text that preceded an error.
 
 ## Strict and lenient
 
-Strictness is a decoder policy, not two decoders (D3). Strict is the default. Lenient skips
-unknown input and tolerates inconsistent metadata, but never anything that could make the answer
-or a tool call wrong (P8). The tables are those of Chat Completions; what the
-[Messages](#messages) and [Responses](#responses) decoders do differently follows them.
+Strictness is a decoder policy, not two decoders (D3). Strict is the default. Lenient skips unknown
+input and tolerates inconsistent metadata, but never anything that could make the answer or a tool
+call wrong (P8): an answer with calls to run fails when something in it could not be read, which the
+table marks with "a gap", and the error is the one strict mode has for it. The tables are those of
+Chat Completions; what the [Messages](#messages) and [Responses](#responses) decoders do differently
+follows them.
 
 | Situation | Strict | Lenient |
 | --- | --- | --- |
 | Unknown SSE field (not `data`, `id`, `retry`, `event: message`, `event: error`, or a comment) | `Unsupported` | Ignored |
-| `data` that is not valid JSON | `Protocol` | Ignored |
-| Invalid UTF-8 in an event | `Protocol` | Replaced lossily |
+| `data` that is not valid JSON | `Protocol` | Ignored; a gap |
+| Invalid UTF-8 in an event | `Protocol` | Replaced lossily; a gap |
 | Unknown key in a delta (for example `audio`) | `Unsupported` | Ignored |
 | A chunk with an empty `choices` array before the finish reason, other than a prompt report | `Protocol` | Ignored |
-| More than one choice, or a choice index other than 0 | `Unsupported` | First choice read |
+| More than one choice, or a choice index other than 0 | `Unsupported` | The choice seen first is read, the others are skipped |
 | `id` or `model` changes mid-stream | `Protocol` | Ignored |
 | Usage reported twice | `Protocol` | The last one kept |
 | Usage without `prompt_tokens` or `completion_tokens` | `Protocol` | Usage ignored |
@@ -105,26 +107,31 @@ event, and 64 tool calls per response. An answer on the Messages or Responses AP
 
 ## Messages
 
-The Messages decoder reads named events and content blocks (P19) with the same modes and limits.
-An event type it does not know is skipped in both modes, as the API's versioning policy asks, and
-so are fields added to known objects; a block type or a delta type it does not know is
-`Unsupported` in strict mode and skipped in lenient mode (D55). What makes the answer ambiguous
-fails in both: a delta for a block that is not open or of the wrong type for it, a block index
-out of order. Stop reasons map to the same finishes, `refusal` to `Refusal` with the text before
-it kept, and `schema_enforcement_failed` to `SchemaMismatch` (D67). One that contradicts the stop
-reason before it is `Protocol`, and a block after the stop reason `Unsupported` (D47). An answer that ends with
-either, or at the output limit, may stop inside a block, and its calls are cut calls (D47). The
-completion holds each thinking block with its signature, and every block in
-`parts` (D51, D54).
+The Messages decoder reads named events and content blocks (P19) with the same modes and limits. An
+event type it does not know is skipped in both modes, as the API's versioning policy asks, and so
+are fields added to known objects; a block type or a delta type it does not know is `Unsupported` in
+strict mode and skipped in lenient mode (D55). In lenient mode, a delta type it does not know inside
+a call is a gap, and so is an event with no type. What makes the answer ambiguous fails in both: a
+delta for a block that is not open or of the wrong type for it, a block index out of order. Blocks
+may overlap, since every event names its block: a block takes its place in the answer when it
+starts, whenever it stops. Text or thinking for a block after the next one started fails, as a live
+event does not say which block it is from (P19). Stop reasons map to the same finishes, `refusal` to
+`Refusal` with the text before it kept, and `schema_enforcement_failed` to `SchemaMismatch` (D67).
+One that contradicts the stop reason before it is `Protocol`, and a block after the stop reason
+`Unsupported` (D47). An answer that ends with either, or at the output limit, may stop inside a
+block, and its calls are cut calls (D47). The completion holds each thinking block with its
+signature, and every block in `parts` (D51, D54).
 
 ## Responses
 
-The Responses decoder reads named events and output items, one after another (P21), with the
-same modes and limits. An event type it does not know is skipped in both modes, as most belong to
-the built-in tools svir does not send; an item type or a content part type it does not know is
-`Unsupported` in strict mode and skipped in lenient mode (D61). `response.completed` is `Stop`, or
-`ToolCalls` for an answer of calls; `response.incomplete` is `Length` or `ContentFilter` by its
-reason; `response.failed` and an `error` event fail the stream as D29 and D30 say. A
-`response.completed` whose response says that it stopped short or failed is read as that (D47). Each reasoning
-item is one `Reasoning`, with its ID and encrypted content, and every item is in `parts` (D51,
-D59).
+The Responses decoder reads named events and output items (P21), with the same modes and limits.
+Items may overlap as blocks may, under the same rule for late text and reasoning. An event type it
+does not know is skipped in both modes, as most belong to the built-in tools svir does not send; an
+item type or a content part type it does not know is `Unsupported` in strict mode and skipped in
+lenient mode (D61). `response.completed` is `Stop`, or `ToolCalls` for an answer of calls;
+`response.incomplete` is `Length` or `ContentFilter` by its reason, llama.cpp's `context_limit`
+included; `response.failed` and an `error` event fail the stream as D29 and D30 say. A
+`response.completed` whose response says that it stopped short or failed is read as that (D47). What
+did not stream is read from the finished item, and a finished call that contradicts what did is
+`Protocol` in both modes; an event with no type is a gap in lenient mode (P21). Each reasoning item
+is one `Reasoning`, with its ID and encrypted content, and every item is in `parts` (D51, D59).

@@ -3,7 +3,9 @@
 use std::{
     borrow::Borrow,
     fmt,
+    fs::File,
     future::{Future, poll_fn},
+    io::Read,
     net::IpAddr,
     path::PathBuf,
     pin::Pin,
@@ -1041,9 +1043,10 @@ impl<B> ClientBuilder<B> {
         self
     }
 
-    /// Sets how long opening a connection to the server may take: 10 seconds by default. A
-    /// connection that takes longer fails with [`ErrorKind::Timeout`], and the request never
-    /// reached the server. A backend given with [`http`](Self::http) keeps its own.
+    /// Sets how long opening a connection to the server may take, from finding its address to the
+    /// end of the TLS handshake: 10 seconds by default. A connection that takes longer fails with
+    /// [`ErrorKind::Timeout`], and the request never reached the server. A backend given with
+    /// [`http`](Self::http) keeps its own.
     ///
     /// ```
     /// use std::time::Duration;
@@ -1304,11 +1307,18 @@ impl Key {
                 let unreadable = |source: std::io::Error| {
                     config("the API key file cannot be read").with_source(source)
                 };
-                let size = std::fs::metadata(&path).map_err(unreadable)?.len();
-                if size > KEY_FILE_LIMIT {
+
+                // By what is read, not by the size of the file, which a pipe or a device has not.
+                let mut key = Vec::new();
+                File::open(&path)
+                    .and_then(|file| file.take(KEY_FILE_LIMIT + 1).read_to_end(&mut key))
+                    .map_err(unreadable)?;
+                if key.len() as u64 > KEY_FILE_LIMIT {
                     return Err(config("the API key file is too large to be a key"));
                 }
-                std::fs::read_to_string(&path).map_err(unreadable)?
+
+                // The error of a failed conversion holds the bytes: it is not passed on (D19).
+                String::from_utf8(key).map_err(|_| config("the API key file is not text"))?
             }
         };
         let key = key.trim();
@@ -1500,6 +1510,13 @@ fn base_url(url: &str, allow_http: bool, https: bool) -> Result<String, Error> {
     if uri.query().is_some() {
         return Err(config("the base URL has a query"));
     }
+
+    // hyper takes a port it cannot read for none, and connects to the default one of the scheme.
+    let port = authority.as_str().strip_prefix(authority.host());
+    if !matches!(port, Some("" | ":")) && authority.port_u16().is_none() {
+        return Err(config("the port of the base URL is not valid"));
+    }
+
     let secure = match scheme {
         "https" => true,
         "http" => false,
@@ -1609,6 +1626,8 @@ mod tests {
             "http://127.0.0.1:1234/v1#x",
             "http://example.com/v1",
             "ftp://127.0.0.1/v1",
+            "http://127.0.0.1:99999",
+            "http://[::1]:65536/v1",
             "127.0.0.1:1234",
         ] {
             let error = base_url(url, false, true).unwrap_err();
@@ -1634,6 +1653,41 @@ mod tests {
                 .is_err()
         );
         assert!(Key::None.resolve().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_key_file_is_read_up_to_the_limit() {
+        let path = std::env::temp_dir().join(format!("svir-key-{}", std::process::id()));
+        let read = |content: &[u8]| {
+            std::fs::write(&path, content).unwrap();
+            Key::File(path.clone()).resolve()
+        };
+        let limit = KEY_FILE_LIMIT as usize;
+
+        assert_eq!(&*read(b"secret-key\n").unwrap().unwrap().0, "secret-key");
+        assert!(read(&vec![b'k'; limit]).is_ok());
+        let long = read(&vec![b'k'; limit + 1]).unwrap_err();
+        let bytes = read(b"s3cret\xff").unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(
+            long.detail(),
+            Some("the API key file is too large to be a key")
+        );
+        assert_eq!(bytes.detail(), Some("the API key file is not text"));
+        // 115 is the first byte of the key, as a list of bytes prints it.
+        assert!(!format!("{bytes:?}").contains("115"), "{bytes:?}");
+    }
+
+    /// Its size is 0, and it never ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_that_hides_its_size_is_held_to_the_limit_too() {
+        let error = Key::File("/dev/zero".into()).resolve().unwrap_err();
+        assert_eq!(
+            error.detail(),
+            Some("the API key file is too large to be a key")
+        );
     }
 
     #[test]
