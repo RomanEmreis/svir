@@ -79,6 +79,12 @@ The `CI` workflow (`.github/workflows/rust.yml`) runs on every pull request to `
 
 No job needs a model server: the suite runs on recorded fixtures and the scripted server.
 
+Every action in `.github/workflows/` is pinned to a full commit SHA, with its version in a
+comment: a tag or a branch can be moved to other code, a commit cannot. Dependabot
+(`.github/dependabot.yml`) opens one pull request a month with the updates. To update one by
+hand, change the SHA and the comment together, and check that the SHA is the commit of that
+version in the action's own repository.
+
 ## Releases
 
 A release is cut by a maintainer, from `main`:
@@ -89,8 +95,13 @@ A release is cut by a maintainer, from `main`:
 2. Once it is merged, a GitHub release named `vX.Y.Z` is published with the tag `X.Y.Z`, with no
    prefix, and [notes](#release-notes) of its own.
 3. The `Release` workflow (`.github/workflows/release.yml`) checks that the tag, the manifest,
-   and the changelog agree, runs the tests with all features, and publishes the crate to
-   crates.io.
+   and the changelog agree, runs the tests with all features, and builds the crate from its
+   package. A second job then publishes it to crates.io.
+
+No stored crates.io token is used. The second job gets a short-lived one through
+[trusted publishing](https://crates.io/docs/trusted-publishing), which crates.io gives only to
+the workflow `release.yml` in the environment `release`: a change to either name is made in the
+settings of the crate on crates.io as well. That job runs no code of the dependencies.
 
 The [guide and the Agent Skill](documentation.md#where-it-lives) live in a repository of their
 own and are updated for each release.

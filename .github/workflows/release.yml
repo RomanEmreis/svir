@@ -17,20 +17,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  publish:
-    environment: CICD
+  # Everything that runs the code of the dependencies, their build scripts and macros, is in
+  # this job, which has no credentials.
+  verify:
     runs-on: ubuntu-latest
 
-    # The job that holds the registry token runs no third-party action: the toolchain comes
-    # from rustup, which the runner image carries.
     env:
       # Passed as data: a tag name never becomes part of a script
       TAG: ${{ github.event.release.tag_name || inputs.ref }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.release.tag_name || inputs.ref }}
+          persist-credentials: false
 
       - name: Use the latest stable toolchain
         run: rustup update stable && rustup default stable
@@ -57,9 +57,32 @@ jobs:
       - name: Run tests
         run: cargo test --locked --all-features
 
-      # `cargo publish` builds the crate from its package before it uploads anything, and
-      # reads the token from the environment.
+      - name: Package the crate and build it from the package
+        run: cargo package --locked
+
+  # Gets a short-lived crates.io token through trusted publishing. crates.io gives one only to
+  # this workflow in this environment: renaming either breaks the release. `--no-verify` keeps
+  # the code of the dependencies out of this job; `verify` has built the package already.
+  publish:
+    environment: release
+    runs-on: ubuntu-latest
+    needs: verify
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.ref }}
+          persist-credentials: false
+
+      - name: Get a crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish svir
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --no-verify
