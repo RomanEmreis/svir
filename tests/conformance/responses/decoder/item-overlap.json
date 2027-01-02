@@ -1,11 +1,66 @@
 {
-  "description": "An item added before the one before it is done.",
+  "description": "Items added before the ones before them are done, as llama.cpp sends them: every event says which item it is for, so the answer is read whole.",
   "chunks": [
-    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"in_progress\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":2,\"output_index\":1,\"item\":{\"id\":\"msg_2\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}}\n\n"
+    "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"in_progress\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":null}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"content\":[],\"encrypted_content\":\"\",\"status\":\"in_progress\"}}\n\nevent: response.reasoning_text.delta\ndata: {\"type\":\"response.reasoning_text.delta\",\"sequence_number\":2,\"item_id\":\"rs_0\",\"output_index\":0,\"content_index\":0,\"delta\":\"Two cities.\"}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":3,\"output_index\":1,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0,\"delta\":\"Let me look.\",\"logprobs\":[]}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":5,\"output_index\":2,\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"status\":\"in_progress\",\"arguments\":\"\",\"call_id\":\"call_1\",\"name\":\"weather\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":6,\"item_id\":\"fc_2\",\"output_index\":2,\"delta\":\"{\\\"city\\\":\"}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":7,\"item_id\":\"fc_2\",\"output_index\":2,\"delta\":\"\\\"Oslo\\\"}\"}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":8,\"output_index\":3,\"item\":{\"id\":\"fc_3\",\"type\":\"function_call\",\"status\":\"in_progress\",\"arguments\":\"\",\"call_id\":\"call_2\",\"name\":\"time\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":9,\"item_id\":\"fc_3\",\"output_index\":3,\"delta\":\"{}\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":10,\"output_index\":0,\"item\":{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"content\":[{\"type\":\"reasoning_text\",\"text\":\"Two cities.\"}],\"encrypted_content\":\"\",\"status\":\"completed\"}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":11,\"output_index\":1,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"annotations\":[],\"logprobs\":[],\"text\":\"Let me look.\"}]}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":12,\"output_index\":2,\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"status\":\"completed\",\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\",\"call_id\":\"call_1\",\"name\":\"weather\"}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":13,\"output_index\":3,\"item\":{\"id\":\"fc_3\",\"type\":\"function_call\",\"status\":\"completed\",\"arguments\":\"{}\",\"call_id\":\"call_2\",\"name\":\"time\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":14,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1764900000,\"status\":\"completed\",\"model\":\"gpt-6\",\"output\":[],\"store\":false,\"usage\":{\"input_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":9,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":29}}}\n\n"
   ],
   "expect": {
     "strict": {
-      "error": "protocol"
+      "completion": {
+        "finish": "tool_calls",
+        "text": "Let me look.",
+        "reasoning": [
+          {
+            "source": "encrypted",
+            "text": "Two cities.",
+            "id": "rs_0"
+          }
+        ],
+        "calls": [
+          {
+            "id": "call_1",
+            "name": "weather",
+            "arguments": "{\"city\":\"Oslo\"}"
+          },
+          {
+            "id": "call_2",
+            "name": "time",
+            "arguments": "{}"
+          }
+        ],
+        "parts": [
+          {
+            "reasoning": {
+              "source": "encrypted",
+              "text": "Two cities.",
+              "id": "rs_0"
+            }
+          },
+          {
+            "text": "Let me look."
+          },
+          {
+            "tool_call": {
+              "id": "call_1",
+              "name": "weather",
+              "arguments": "{\"city\":\"Oslo\"}"
+            }
+          },
+          {
+            "tool_call": {
+              "id": "call_2",
+              "name": "time",
+              "arguments": "{}"
+            }
+          }
+        ],
+        "usage": {
+          "input": 20,
+          "output": 9,
+          "total": 29,
+          "reasoning": 0,
+          "cache_read": 0
+        }
+      }
     },
     "lenient": "same"
   }

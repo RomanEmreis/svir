@@ -1,0 +1,35 @@
+{
+  "description": "Recorded from llama.cpp: the text starts while the thinking is open, an empty signature comes after the text, and both stop at the end.",
+  "file": "llama-cpp.sse",
+  "expect": {
+    "strict": {
+      "completion": {
+        "finish": "stop",
+        "text": "Hi there",
+        "reasoning": [
+          {
+            "source": "thinking",
+            "text": "hm"
+          }
+        ],
+        "parts": [
+          {
+            "reasoning": {
+              "source": "thinking",
+              "text": "hm"
+            }
+          },
+          {
+            "text": "Hi there"
+          }
+        ],
+        "usage": {
+          "input": 207,
+          "output": 22,
+          "cache_read": 206
+        }
+      }
+    },
+    "lenient": "same"
+  }
+}

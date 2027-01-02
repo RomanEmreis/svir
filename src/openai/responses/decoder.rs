@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     time::{Duration, Instant},
 };
 
@@ -13,9 +14,9 @@ use super::wire::{
     STATUS, SUMMARY, SUMMARY_INDEX, TEXT,
 };
 use crate::{
-    Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Part, Reasoning,
-    ReasoningSource, Think, Timing, ToolCall, ToolCallDelta, Usage,
-    decode::{Gaps, PartialCall, check_parts, over_call_limit, settle},
+    Completion, Error, ErrorKind, Event, FinishReason, Limits, Mode, Reasoning, ReasoningSource,
+    Think, Timing, ToolCallDelta, Usage,
+    decode::{Gaps, PartialCall, Slot, check_parts, over_call_limit, parts, settle},
     overflow::{error_event, server_error, wrapped_error},
     sse::{self, Framer},
     think::ThinkSplitter,
@@ -80,8 +81,11 @@ pub struct Decoder {
     opened: bool,
     /// How many items have been added: the output index the next one has.
     items: u64,
-    /// The item streaming now. Items come one after another.
-    item: Option<Item>,
+    /// The items that are not done, by output index. A server may add an item before it ends the
+    /// ones before it.
+    open: BTreeMap<u64, Kind>,
+    /// The content part streaming now, of the item added last: text comes for no other.
+    content: Option<Content>,
     text: String,
     /// The answer came as text, which a refusal may not join.
     answered: bool,
@@ -96,7 +100,7 @@ pub struct Decoder {
     cut_call: bool,
     /// What lenient mode went on without.
     gaps: Gaps,
-    parts: Vec<Part>,
+    parts: Vec<Slot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,36 +112,31 @@ enum State {
 
 /// An output item as it streams.
 #[derive(Debug)]
-struct Item {
-    index: u64,
-    kind: Kind,
-}
-
-#[derive(Debug)]
 enum Kind {
     Message {
-        /// The content part streaming now: its index, what it is, and how many parts the answer
-        /// had when it started, so that the parts after them are its own.
-        content: Option<Content>,
-        /// How many parts the answer had when the message started: with no more at its end, none
-        /// of it streamed.
-        first_part: usize,
+        /// Some of its content arrived in deltas. A message none of which did is read from the
+        /// finished item.
+        streamed: bool,
     },
     Reasoning {
-        id: String,
+        /// Where it is among the answer's reasoning.
+        at: usize,
         summary: Vec<String>,
         text: Vec<String>,
-        encrypted: Option<String>,
     },
-    Call(PartialCall),
+    /// The call at this index of the answer's calls.
+    Call(usize),
     /// An item type outside the protocol, skipped in lenient mode.
     Skipped,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Content {
+    /// The output index of the message it is in.
+    item: u64,
     index: u64,
     kind: ContentKind,
+    /// How many parts the answer had when it started: the parts after them are its own.
     first_part: usize,
 }
 
@@ -174,7 +173,8 @@ impl Decoder {
             last_token: None,
             opened: false,
             items: 0,
-            item: None,
+            open: BTreeMap::new(),
+            content: None,
             text: String::new(),
             answered: false,
             refused: false,
@@ -295,7 +295,7 @@ impl Decoder {
         // An event contributes all of its events or, on an error, none.
         let mut events = Vec::new();
         self.dispatch(event, &mut events)?;
-        check_parts(&self.parts)?;
+        check_parts(self.parts.len(), self.open.len())?;
         out.extend(events.into_iter().map(Ok));
         Ok(())
     }
@@ -357,13 +357,12 @@ impl Decoder {
         self.require_start()?;
         let index = output_index(event)?;
 
-        if self.item.is_some() {
-            return Err(protocol("an item added before the one before it was done"));
-        }
         if index != self.items {
             return Err(protocol("an output index out of order"));
         }
 
+        // No more text comes for the item before, done or not.
+        self.end_content(events);
         self.items += 1;
 
         let Some(Value::Object(item)) = event.get(ITEM) else {
@@ -373,18 +372,23 @@ impl Decoder {
         let string = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
 
         let kind = match item.get(TYPE).and_then(Value::as_str) {
-            Some(MESSAGE) => Kind::Message {
-                content: None,
-                first_part: self.parts.len(),
-            },
-            Some(REASONING) => Kind::Reasoning {
-                id: string(ID).to_owned(),
-                summary: Vec::new(),
-                text: Vec::new(),
-                encrypted: None,
-            },
+            Some(MESSAGE) => Kind::Message { streamed: false },
+            Some(REASONING) => {
+                let at = self.reasoning.len();
+                let mut reasoning = Reasoning::new(ReasoningSource::Encrypted, "");
+                reasoning.id = Some(string(ID).to_owned()).filter(|id| !id.is_empty());
+                self.reasoning.push(reasoning);
+                self.parts.push(Slot::Reasoning(at));
+
+                Kind::Reasoning {
+                    at,
+                    summary: Vec::new(),
+                    text: Vec::new(),
+                }
+            }
             Some(FUNCTION_CALL) => {
-                if self.calls.len() >= self.limits.tool_calls {
+                let at = self.calls.len();
+                if at >= self.limits.tool_calls {
                     return Err(over_call_limit());
                 }
 
@@ -393,14 +397,17 @@ impl Decoder {
                     name: string(NAME).to_owned(),
                     arguments: String::new(),
                 };
-                let mut delta = ToolCallDelta::new(self.calls.len(), "");
+                let mut delta = ToolCallDelta::new(at, "");
                 delta.id = Some(call.id.clone()).filter(|id| !id.is_empty());
                 delta.name = Some(call.name.clone()).filter(|name| !name.is_empty());
                 if delta.id.is_some() || delta.name.is_some() {
                     events.push(Event::ToolCallDelta(delta));
                 }
 
-                Kind::Call(call)
+                self.calls.push(call);
+                self.parts.push(Slot::Call(at));
+
+                Kind::Call(at)
             }
             _ if self.is_strict() => {
                 return Err(unsupported("an output item type outside the protocol"));
@@ -408,7 +415,7 @@ impl Decoder {
             _ => Kind::Skipped,
         };
 
-        self.item = Some(Item { index, kind });
+        self.open.insert(index, kind);
         Ok(())
     }
 
@@ -419,24 +426,22 @@ impl Decoder {
     ) -> Result<(), Error> {
         self.require_start()?;
         let index = output_index(event)?;
-        match self.item.take() {
-            Some(item) if item.index == index => {
-                let done = event.get(ITEM).and_then(Value::as_object);
-                self.close(item.kind, done, events)
-            }
-            _ => Err(protocol("a done for an item that is not open")),
-        }
+        let Some(kind) = self.open.remove(&index) else {
+            return Err(protocol("a done for an item that is not open"));
+        };
+
+        let done = event.get(ITEM).and_then(Value::as_object);
+        self.close(index, kind, done, events)
     }
 
-    /// The item open now, if it has `index`.
-    fn open_item(&mut self, event: &Map<String, Value>) -> Result<&mut Kind, Error> {
+    /// The open item an event is for, and its output index.
+    fn open_item(&mut self, event: &Map<String, Value>) -> Result<(u64, &mut Kind), Error> {
         self.require_start()?;
         let index = output_index(event)?;
 
-        self.item
-            .as_mut()
-            .filter(|item| item.index == index)
-            .map(|item| &mut item.kind)
+        self.open
+            .get_mut(&index)
+            .map(|kind| (index, kind))
             .ok_or_else(|| protocol("a delta for an item that is not open"))
     }
 
@@ -451,7 +456,8 @@ impl Decoder {
             .and_then(|part| part.get(TYPE))
             .and_then(Value::as_str);
 
-        let kind = match (self.open_item(event)?, part) {
+        let (item, open) = self.open_item(event)?;
+        let kind = match (open, part) {
             (Kind::Skipped, _) => return Ok(()),
             (Kind::Reasoning { .. }, Some(REASONING_TEXT)) => return Ok(()),
             (Kind::Message { .. }, Some(OUTPUT_TEXT)) => ContentKind::Text,
@@ -463,7 +469,8 @@ impl Decoder {
         };
 
         let index = content_index(event)?;
-        self.start_content(index, kind, events)
+        self.start_content(item, index, kind, events)?;
+        Ok(())
     }
 
     fn content_done(
@@ -472,57 +479,50 @@ impl Decoder {
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let index = content_index(event)?;
-        let open = match self.open_item(event)? {
-            Kind::Message { content, .. } => {
-                content.as_ref().is_some_and(|open| open.index == index)
-            }
-            _ => false,
-        };
-        if open {
+        let (item, _) = self.open_item(event)?;
+
+        if self
+            .content
+            .is_some_and(|content| (content.item, content.index) == (item, index))
+        {
             self.end_content(events);
         }
         Ok(())
     }
 
-    /// Starts content part `index` of the open message, as `kind`, ending the one before.
+    /// Starts content part `index` of message `item`, as `kind`, ending the one before.
     fn start_content(
         &mut self,
+        item: u64,
         index: u64,
         kind: ContentKind,
         events: &mut Vec<Event>,
-    ) -> Result<(), Error> {
+    ) -> Result<Content, Error> {
+        if item + 1 < self.items {
+            return Err(out_of_turn());
+        }
+
         self.end_content(events);
 
-        let first_part = self.parts.len();
-        if let Some(Item {
-            kind: Kind::Message { content, .. },
-            ..
-        }) = self.item.as_mut()
-        {
-            *content = Some(Content {
-                index,
-                kind,
-                first_part,
-            });
-        }
-        Ok(())
+        let content = Content {
+            item,
+            index,
+            kind,
+            first_part: self.parts.len(),
+        };
+        self.content = Some(content);
+
+        Ok(content)
     }
 
-    /// Ends the content part streaming now, if there is one.
+    /// Ends the content part streaming now, if there is one: a marker held back at the end of its
+    /// text is text.
     fn end_content(&mut self, events: &mut Vec<Event>) {
-        if let Some(Item {
-            kind: Kind::Message { content, .. },
-            ..
-        }) = self.item.as_mut()
-        {
-            let ended = content.take();
-            self.ended(ended, events);
-        }
-    }
-
-    /// A content part has ended: a marker held back at the end of its text is text.
-    fn ended(&mut self, content: Option<Content>, events: &mut Vec<Event>) {
-        let Some(content) = content.filter(|content| content.kind == ContentKind::Text) else {
+        let Some(content) = self
+            .content
+            .take()
+            .filter(|content| content.kind == ContentKind::Text)
+        else {
             return;
         };
 
@@ -531,7 +531,7 @@ impl Decoder {
         }
     }
 
-    /// A piece of text or of a refusal, for content part `content_index` of the open message.
+    /// A piece of text or of a refusal, for a content part of an open message.
     fn message_delta(
         &mut self,
         event: &Map<String, Value>,
@@ -540,36 +540,37 @@ impl Decoder {
     ) -> Result<(), Error> {
         let index = content_index(event)?;
         let piece = delta(event)?;
+        let content = self.content;
 
-        let current = match self.open_item(event)? {
+        let (item, open) = self.open_item(event)?;
+        let streamed = match open {
             Kind::Skipped => return Ok(()),
-            Kind::Message { content, .. } => content
-                .as_ref()
-                .filter(|content| content.index == index)
-                .map(|content| (content.kind, content.first_part)),
+            Kind::Message { streamed } => streamed,
             _ => return Err(wrong_type()),
         };
 
+        let current = content.filter(|content| (content.item, content.index) == (item, index));
+        match current.map(|content| content.kind) {
+            Some(ContentKind::Skipped) => return Ok(()),
+            Some(current) if current != kind => return Err(wrong_type()),
+            _ => {}
+        }
+        *streamed |= !piece.is_empty();
+
         // A part whose start was not announced starts with its first delta.
-        let first_part = match current {
-            Some((ContentKind::Skipped, _)) => return Ok(()),
-            Some((current, first)) if current == kind => first,
-            Some(_) => return Err(wrong_type()),
-            None => {
-                self.start_content(index, kind, events)?;
-                self.parts.len()
-            }
+        let content = match current {
+            Some(content) => content,
+            None => self.start_content(item, index, kind, events)?,
         };
 
-        self.message_piece(kind, piece, first_part, events)
+        self.message_piece(content, piece, events)
     }
 
-    /// A piece of text or of a refusal, for the content part whose parts start at `first_part`.
+    /// A piece of text or of a refusal, for the content part streaming now.
     fn message_piece(
         &mut self,
-        kind: ContentKind,
+        content: Content,
         piece: &str,
-        first_part: usize,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         if piece.is_empty() {
@@ -577,7 +578,7 @@ impl Decoder {
         }
 
         // The answer is text or a refusal; a server that sends both contradicts itself.
-        match kind {
+        match content.kind {
             ContentKind::Refusal => self.refused = true,
             _ => self.answered = true,
         }
@@ -585,13 +586,13 @@ impl Decoder {
             return Err(protocol("an answer that is both text and a refusal"));
         }
 
-        match (kind, self.think.as_mut()) {
+        match (content.kind, self.think.as_mut()) {
             (ContentKind::Text, Some(splitter)) => {
                 for (reasoning, piece) in splitter.push(piece) {
-                    self.split_piece(reasoning, piece, first_part, events);
+                    self.split_piece(reasoning, piece, content.first_part, events);
                 }
             }
-            _ => self.split_piece(false, piece.to_owned(), first_part, events),
+            _ => self.split_piece(false, piece.to_owned(), content.first_part, events),
         }
         Ok(())
     }
@@ -605,13 +606,18 @@ impl Decoder {
     ) -> Result<(), Error> {
         let at = index(event, key)?;
         let piece = delta(event)?;
+        let items = self.items;
 
-        let kept = match self.open_item(event)? {
+        let (item, open) = self.open_item(event)?;
+        let kept = match open {
             Kind::Skipped => return Ok(()),
             Kind::Reasoning { summary, .. } if key == SUMMARY_INDEX => summary,
             Kind::Reasoning { text, .. } => text,
             _ => return Err(wrong_type()),
         };
+        if item + 1 < items {
+            return Err(out_of_turn());
+        }
 
         // Parts come in order: a piece is for a part begun already, or begins the next one. The
         // index is the server's, so nothing is kept for it until it is known to be that.
@@ -650,24 +656,24 @@ impl Decoder {
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let piece = delta(event)?;
-        let index = self.calls.len();
 
-        match self.open_item(event)? {
-            Kind::Skipped => {}
-            Kind::Call(call) => {
-                call.arguments.push_str(piece);
-                if !piece.is_empty() {
-                    events.push(Event::ToolCallDelta(ToolCallDelta::new(index, piece)));
-                }
-            }
+        let at = match self.open_item(event)? {
+            (_, Kind::Skipped) => return Ok(()),
+            (_, Kind::Call(at)) => *at,
             _ => return Err(wrong_type()),
+        };
+
+        if !piece.is_empty() {
+            self.calls[at].arguments.push_str(piece);
+            events.push(Event::ToolCallDelta(ToolCallDelta::new(at, piece)));
         }
         Ok(())
     }
 
-    /// The content of a message none of which streamed, from the finished item.
+    /// The content of message `item`, none of which streamed, from the finished item.
     fn finished_message(
         &mut self,
+        item: u64,
         done: Option<&Map<String, Value>>,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
@@ -683,26 +689,23 @@ impl Decoder {
                 _ => continue,
             };
             let text = part.get(key).and_then(Value::as_str).unwrap_or_default();
-            let first_part = self.parts.len();
+            if text.is_empty() {
+                continue;
+            }
 
-            self.message_piece(kind, text, first_part, events)?;
-            self.ended(
-                Some(Content {
-                    index,
-                    kind,
-                    first_part,
-                }),
-                events,
-            );
+            let content = self.start_content(item, index, kind, events)?;
+            self.message_piece(content, text, events)?;
+            self.end_content(events);
         }
         Ok(())
     }
 
-    /// Ends an item: what it was goes into the answer. `done` is the finished item, when the
+    /// Ends item `index`: what it was goes into the answer. `done` is the finished item, when the
     /// server sent it: what did not stream is read from it, and it may not contradict a call that
     /// did.
     fn close(
         &mut self,
+        index: u64,
         kind: Kind,
         done: Option<&Map<String, Value>>,
         events: &mut Vec<Event>,
@@ -714,20 +717,18 @@ impl Decoder {
         };
 
         match kind {
-            Kind::Message {
-                content,
-                first_part,
-            } => {
-                self.ended(content, events);
-                if self.parts.len() == first_part {
-                    self.finished_message(done, events)?;
+            Kind::Message { streamed } => {
+                if self.content.is_some_and(|content| content.item == index) {
+                    self.end_content(events);
+                }
+                if !streamed {
+                    self.finished_message(index, done, events)?;
                 }
             }
             Kind::Reasoning {
-                id,
+                at,
                 mut summary,
                 mut text,
-                encrypted,
             } => {
                 if summary.iter().all(String::is_empty) {
                     summary = texts(done, SUMMARY);
@@ -741,17 +742,16 @@ impl Decoder {
                 } else {
                     text
                 };
-                let mut reasoning =
-                    Reasoning::new(ReasoningSource::Encrypted, shown.join(PARAGRAPH));
-                reasoning.signature = string(ENCRYPTED_CONTENT).map(str::to_owned).or(encrypted);
-                reasoning.id = string(ID)
-                    .map(str::to_owned)
-                    .or(Some(id).filter(|id| !id.is_empty()));
 
-                self.reasoning.push(reasoning.clone());
-                self.parts.push(Part::Reasoning(reasoning));
+                let reasoning = &mut self.reasoning[at];
+                reasoning.text = shown.join(PARAGRAPH);
+                reasoning.signature = string(ENCRYPTED_CONTENT).map(str::to_owned);
+                if let Some(id) = string(ID) {
+                    reasoning.id = Some(id.to_owned());
+                }
             }
-            Kind::Call(mut call) => {
+            Kind::Call(at) => {
+                let call = &mut self.calls[at];
                 for (kept, key) in [
                     (&mut call.arguments, ARGUMENTS),
                     (&mut call.id, CALL_ID),
@@ -764,7 +764,7 @@ impl Decoder {
                     if kept.is_empty() {
                         kept.push_str(finished);
                     } else if kept != finished
-                        && !(key == ARGUMENTS && self.same_json(kept, finished))
+                        && !(key == ARGUMENTS && same_json(kept, finished, self.limits.event_bytes))
                     {
                         return Err(protocol("a finished call that contradicts what streamed"));
                     }
@@ -772,27 +772,10 @@ impl Decoder {
 
                 let status = done.and_then(|done| done.get(STATUS));
                 self.cut_call |= status.and_then(Value::as_str) == Some(INCOMPLETE);
-
-                self.parts.push(Part::ToolCall(ToolCall::new(
-                    call.id.clone(),
-                    call.name.clone(),
-                    call.arguments.clone(),
-                )));
-                self.calls.push(call);
             }
             Kind::Skipped => {}
         }
         Ok(())
-    }
-
-    /// Whether `streamed` and `finished` are the same JSON, written differently: a server may write
-    /// the finished arguments anew. Read as JSON, a text takes many times its size, and `finished`
-    /// came within one event: a longer `streamed` is not read.
-    fn same_json(&self, streamed: &str, finished: &str) -> bool {
-        let json = |text: &str| serde_json::from_str::<Value>(text).ok();
-
-        streamed.len() <= self.limits.event_bytes
-            && json(finished).is_some_and(|finished| json(streamed) == Some(finished))
     }
 
     /// A piece of text, or of reasoning split out of it, from the content part whose parts start
@@ -814,13 +797,8 @@ impl Decoder {
 
         if reasoning {
             match last {
-                Some(Part::Reasoning(kept)) if kept.source == ReasoningSource::Think => {
-                    kept.text.push_str(&piece);
-                }
-                _ => self.parts.push(Part::Reasoning(Reasoning::new(
-                    ReasoningSource::Think,
-                    piece.clone(),
-                ))),
+                Some(Slot::Think(kept)) => kept.push_str(&piece),
+                _ => self.parts.push(Slot::Think(piece.clone())),
             }
 
             let kept = &mut self.reasoning;
@@ -836,8 +814,8 @@ impl Decoder {
             )));
         } else {
             match last {
-                Some(Part::Text(kept)) => kept.push_str(&piece),
-                _ => self.parts.push(Part::Text(piece.clone())),
+                Some(Slot::Text(kept)) => kept.push_str(&piece),
+                _ => self.parts.push(Slot::Text(piece.clone())),
             }
             self.text.push_str(&piece);
             events.push(Event::Text(piece));
@@ -894,7 +872,8 @@ impl Decoder {
                     .and_then(|response| response.pointer(INCOMPLETE_REASON))
                     .and_then(Value::as_str)
                 {
-                    Some("max_output_tokens") => FinishReason::Length,
+                    // The output limit, or, as llama.cpp names it, the end of the context.
+                    Some("max_output_tokens" | "context_limit") => FinishReason::Length,
                     Some("content_filter") => FinishReason::ContentFilter,
                     _ => return Err(unsupported("a reason to stop outside the protocol")),
                 }
@@ -902,11 +881,13 @@ impl Decoder {
         };
 
         // The answer may stop short inside an item, which is never done then.
-        if let Some(item) = self.item.take() {
-            if !matches!(finish, FinishReason::Length | FinishReason::ContentFilter) {
-                return Err(protocol("an item was still open when the response ended"));
-            }
-            self.close(item.kind, None, events)?;
+        let open = std::mem::take(&mut self.open);
+        if !open.is_empty() && !matches!(finish, FinishReason::Length | FinishReason::ContentFilter)
+        {
+            return Err(protocol("an item was still open when the response ended"));
+        }
+        for (index, kind) in open {
+            self.close(index, kind, None, events)?;
         }
 
         // A refusal is the answer however the model stopped, unless a filter stopped it (D42).
@@ -920,17 +901,13 @@ impl Decoder {
 
         let calls = std::mem::take(&mut self.calls);
         let (finish, calls, cut_calls) = settle(finish, self.refused, self.gaps.take(), calls)?;
-        if !cut_calls.is_empty() {
-            // Calls the output limit cut off are not part of the answer that goes back (D47).
-            self.parts.retain(|part| !matches!(part, Part::ToolCall(_)));
-        }
 
         let mut done = Completion::new(finish);
+        done.parts = parts(std::mem::take(&mut self.parts), &self.reasoning, &calls);
         done.text = std::mem::take(&mut self.text);
         done.reasoning = std::mem::take(&mut self.reasoning);
         done.calls = calls;
         done.cut_calls = cut_calls;
-        done.parts = std::mem::take(&mut self.parts);
         done.usage = response
             .and_then(|response| response.get("usage"))
             .and_then(usage);
@@ -943,6 +920,16 @@ impl Decoder {
         self.state = State::Completed;
         Ok(())
     }
+}
+
+/// Whether `streamed` and `finished` are the same JSON, written differently: a server may write the
+/// finished arguments anew. Read as JSON, a text takes many times its size, and `finished` came
+/// within one event, of at most `event_bytes`: a longer `streamed` is not read.
+fn same_json(streamed: &str, finished: &str, event_bytes: usize) -> bool {
+    let json = |text: &str| serde_json::from_str::<Value>(text).ok();
+
+    streamed.len() <= event_bytes
+        && json(finished).is_some_and(|finished| json(streamed) == Some(finished))
 }
 
 /// The error a response carries, if it has one: the field is null in one that did not fail.
@@ -1016,6 +1003,12 @@ fn foreign_part() -> Error {
 
 fn wrong_type() -> Error {
     protocol("a delta of the wrong type for its item")
+}
+
+/// Text and reasoning are shown without the item they are from, so those of two items would run
+/// together. The pieces of a call say which call they are from.
+fn out_of_turn() -> Error {
+    protocol("text or reasoning for an item after the next one was added")
 }
 
 fn protocol(detail: &'static str) -> Error {

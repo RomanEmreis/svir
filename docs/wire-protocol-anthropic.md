@@ -250,6 +250,22 @@ Observed on 2026-12-25, LM Studio 0.4.26+4, serving `qwen/qwen3.8-27b`:
 `anthropic/decoder/lmstudio.sse` is an inkling-2-mini answer, and `lmstudio-tools.sse` a Qwen3.8
 call.
 
+### 6.2 llama.cpp
+
+Observed on 2027-01-02 at `/v1/messages`, `llama-server` build 13368 (7b923e60a), serving a tiny
+test model, with a grammar for the shape of the answer:
+
+- A block does not stop before the next one starts. With thinking and a text, the `text` block
+  starts while the `thinking` block is open; after the last `text_delta` comes a `signature_delta`
+  with an empty signature for the thinking, then both stops in the order of their indexes. Later
+  builds stop a block before the next one starts
+  ([ggml-org/llama.cpp#35853](https://github.com/ggml-org/llama.cpp/pull/35853), merged 2026-12-30).
+- An answer that fills the context stops with `max_tokens`.
+- `message_start` reports `input_tokens` past what the cache served, and the cached ones as
+  `cache_read_input_tokens`.
+
+`anthropic/decoder/llama-cpp.sse` is an answer of thinking and a text.
+
 ## 7. Model listing
 
 `GET /v1/models` returns `{data: [{type: "model", id, display_name, created_at, ...}], has_more,

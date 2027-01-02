@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   call that streamed was handed out without a word (P21).
 * **Text or a refusal that the Responses API sends only in the finished message**
   is the answer. It was lost, and the answer completed with no text (P21).
+* **An answer whose blocks overlap is read**, on the Responses and Messages APIs
+  and in both modes. llama.cpp starts the next block before it ends the one
+  before, and every such answer, reasoning and a text or several calls, failed
+  with `Protocol` (P19, P21).
+* **`context_limit` of the Responses API**, which llama.cpp reports when the
+  context is full, finishes the answer with `Length`. It was `Unsupported`, and
+  the answer was lost (P21).
 * **An `error` event of the Responses API that wraps its error** in `error` keeps
   the server's message, and an overflow in it is `ContextOverflow` (D29, D30).
 * **A base URL with a port past 65535 is refused** with `Config`. The request went

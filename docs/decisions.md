@@ -1518,14 +1518,24 @@ in bytes, which never underestimates text, with each image counted as no more th
   `output_tokens_details.thinking_tokens` when reported. No total is reported.
 - Fields added to the objects of known events are read past in both modes, under the versioning
   policy of D55. What makes the answer ambiguous is `Protocol` in both modes (P8): a delta for a
-  block that is not open, a delta of the wrong type for its block, a block index out of order, a
-  block that starts before the one before it stopped. A second `message_start`, or blocks before
-  the first, are `Protocol` in strict mode and read past in lenient mode, as metadata is.
+  block that is not open, a delta of the wrong type for its block, a block index out of order. A
+  second `message_start`, or blocks before the first, are `Protocol` in strict mode and read past
+  in lenient mode, as metadata is.
+- A block may start before the ones before it stop, in both modes: older builds of llama.cpp stop
+  every block at the end of the answer. Every event names its block by index, so nothing is
+  ambiguous, and the blocks of an answer keep the order of their indexes, whatever order they stop
+  in. What a later block does not allow is more text or thinking for an earlier one, which is
+  `Protocol` in both modes: `Event::Text` and `Event::Reasoning` do not say which block they are
+  from, so the pieces of two would run together on a screen. The pieces of a call do say, and a
+  signature shows nothing: both may still come.
 - A second stop reason other than the first is `Protocol`, and a block or a delta after the stop
   reason `Unsupported`, in both modes (D47). The same stop reason again is not: `message_delta`
   may come more than once, with new counts.
 - `message_stop` before a stop reason, and the end of the input before `message_stop`, are
   `TruncatedStream`.
+
+*Revised 2027-01-02, for 0.2.8: a block that started before the one before it stopped was
+`Protocol`, so any answer of more than one block from those builds failed.*
 
 ### P20. Responses layout
 
@@ -1552,9 +1562,9 @@ in bytes, which never underestimates text, with each image counted as no more th
 ### P21. Reading a Responses stream
 
 - `response.created` opens the answer. `response.output_item.added` and
-  `response.output_item.done` bracket each output item, one after another;
-  `response.completed`, `response.incomplete`, or `response.failed` ends it. `error` fails the
-  stream as D29 and D30 say, and so does `response.failed`, with its `response.error`.
+  `response.output_item.done` bracket each output item; `response.completed`,
+  `response.incomplete`, or `response.failed` ends it. `error` fails the stream as D29 and D30
+  say, and so does `response.failed`, with its `response.error`.
 - Items: `message` (`response.output_text.delta`, split for `<think>` as Chat content is, D23;
   `response.refusal.delta`), `reasoning` (`response.reasoning_summary_text.delta` and
   `response.reasoning_text.delta`, shown live; its ID and encrypted content from the item, read
@@ -1571,10 +1581,11 @@ in bytes, which never underestimates text, with each image counted as no more th
   streamed. Text that did stream is not compared with the finished item.
 - Each content part of a message is its own text part. Live reasoning puts the blank line that
   joins two summary parts before the second, so the pieces add up to the text kept.
-- `response.completed` is `Stop`, an answer of calls `ToolCalls` (D45), and a refusal
-  `Refusal`, with the refusal as the text (D42). `response.incomplete` is `Length` for
-  `max_output_tokens` and `ContentFilter` for `content_filter`; any other reason is
-  `Unsupported`. Text and a refusal in one answer are `Protocol` in both modes, as for Chat.
+- `response.completed` is `Stop`, an answer of calls `ToolCalls` (D45), and a refusal `Refusal`,
+  with the refusal as the text (D42). `response.incomplete` is `Length` for `max_output_tokens`,
+  and for llama.cpp's `context_limit`, which its Chat Completions call `length`; it is
+  `ContentFilter` for `content_filter`, and any other reason is `Unsupported`. Text and a refusal
+  in one answer are `Protocol` in both modes, as for Chat.
 - A `response.completed` whose response says otherwise, by its `status`, its `error`, or its
   `incomplete_details`, is read as what the response says (D47). A status that is neither, such as
   `in_progress`, and one left out, say nothing.
@@ -1585,14 +1596,19 @@ in bytes, which never underestimates text, with each image counted as no more th
 - Fields added to the objects of known events are read past in both modes (D61). What makes the
   answer ambiguous is `Protocol` in both modes (P8): a delta for an item that is not open, a
   delta of the wrong type for its item, an output index out of order, a summary or text part
-  index other than one begun already or the next, an item added before the one before it is
-  done. A second `response.created`, or items before the first, are
-  `Protocol` in strict mode and read past in lenient mode, as metadata is. An item still open
-  at the end is `Protocol`, unless the answer stopped short (`Length` or `ContentFilter`).
+  index other than one begun already or the next. A second `response.created`, or items before the
+  first, are `Protocol` in strict mode and read past in lenient mode, as metadata is. An item
+  still open at the end is `Protocol`, unless the answer stopped short (`Length` or
+  `ContentFilter`).
+- An item may be added before the ones before it are done, in both modes, as on the Messages API
+  and for the same reason (P19): llama.cpp ends every item at the end of the answer. Text or
+  reasoning for an item after the next one was added is `Protocol` in both modes, and so is a
+  message that did not stream and is done that late with text in it.
 - The end of the input before the answer ends is `TruncatedStream`.
 
 *Revised 2027-01-02, for 0.2.8: a finished call was not compared with its stream, and the text or
-the refusal of a message that did not stream was lost.*
+the refusal of a message that did not stream was lost. An item added before the one before it was
+done was `Protocol`, and `context_limit` was `Unsupported`.*
 
 ### P22. The `testing` feature
 
@@ -1646,6 +1662,9 @@ two hundred, so 64 MiB of it kept some 700 MiB. An answer with more than 16,384 
 It is counted once an event is read, so one event may go past it by what it holds. It is not a
 field of `Limits`: a part is a whole block or item, or takes a tag to begin, so an answer that
 reaches the limit is tens of thousands of tokens of little but tags.
+
+Blocks and items that are open at once are held to the same number, since one with no part yet takes
+memory too.
 
 ## Open
 
