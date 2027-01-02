@@ -440,7 +440,15 @@ mod tests {
         tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             tokio::time::sleep(2 * limit).await;
-            let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await;
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+
+            // A socket closed with the request unread resets the connection, and Windows then drops
+            // the answer that arrived before.
+            let mut rest = Vec::new();
+            let _ = socket.read_to_end(&mut rest).await;
         });
 
         let request = HttpRequest {
