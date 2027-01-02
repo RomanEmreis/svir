@@ -24,7 +24,7 @@ jobs:
   format_check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -35,7 +35,7 @@ jobs:
     # One row per shape the crate is built in: a feature that compiles only next to another
     # one is found by the row that leaves the other out.
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run Clippy with the default features, the client without TLS
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run Clippy on the codec alone
@@ -57,7 +57,7 @@ jobs:
     # advertises is otherwise never exercised. `--all-targets` pulls in dev-dependencies,
     # which is where an MSRV regression is most likely to sneak in.
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read MSRV from the manifest
         id: msrv
         run: echo "version=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
@@ -80,7 +80,7 @@ jobs:
       checks: write
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Security audit
         uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
@@ -93,7 +93,7 @@ jobs:
       RUSTDOCFLAGS: -D warnings
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # docs.rs builds with every feature on
       - name: Check documentation
         run: cargo doc --no-deps --locked --all-features
@@ -111,7 +111,7 @@ jobs:
     # No model server here, and none needed: the suite runs on recorded fixtures and
     # `svir::testing`'s scripted server. `tests/live.rs` is ignored unless asked for.
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run tests with the default features, the client without TLS
         run: cargo test --locked
       # The transport cases, the layers, and the tool loop run on `svir::testing`
@@ -148,7 +148,7 @@ jobs:
       AWS_LC_SYS_PREBUILT_NASM: 1
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run Clippy
         run: cargo clippy --locked --all-features --all-targets -- -D warnings
       - name: Run tests
@@ -161,6 +161,6 @@ jobs:
     # What is published is the packaged crate, not the checkout: a file left out of the
     # package, or a manifest crates.io would refuse, shows here and not on release day.
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Package the crate and build it from the package
         run: cargo package --locked
